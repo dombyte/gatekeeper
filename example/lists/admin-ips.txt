@@ -1,0 +1,7 @@
+# Admin IP addresses
+# One IP per line, supports CIDR notation
+192.168.1.1
+192.168.1.2
+192.168.1.100
+10.0.0.0/8
+2001:db8::1

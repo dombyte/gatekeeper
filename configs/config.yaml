@@ -1,0 +1,41 @@
+# Gatekeeper Static Configuration
+# This file contains settings that are loaded at startup and immutable during runtime.
+
+# Server settings
+port: 1111
+timeout: 30
+
+# Logging configuration (zerolog)
+log:
+  filePath: ""      # Optional: write to file instead of stdout
+  format: json      # json or console
+  level: DEBUG       # DEBUG, INFO, WARN, ERROR, FATAL
+  maxSize: 100      # Maximum size in megabytes before rotation
+  maxAge: 0         # Maximum days to retain old log files (0 = no age-based removal)
+  maxBackups: 0     # Maximum old log files to retain (0 = retain all)
+  compress: true   # Compress rotated log files with gzip
+
+# Dynamic configuration source
+# Only file-based provider is currently supported
+providers:
+  file:
+    path: "configs/dynamic.yaml"  # Path to dynamic config file
+    watch: true                    # Watch for changes and auto-reload
+
+# HTTP status codes
+status:
+  allow: 200
+  deny: 403
+
+# Headers
+headers:
+  client_ip_header: "X-Forwarded-For"
+  host_header: "X-Forwarded-Host"
+  uri_header: "X-Forwarded-Uri"
+  method_header: "X-Forwarded-Method"
+  proto_header: "X-Forwarded-Proto"
+
+# Note: When log.level is set to DEBUG, additional endpoints are exposed:
+# - GET /debug - Full debug information
+# - GET /debug/reload - Manual reload of dynamic config
+# - GET /debug/config - Show current dynamic configuration
