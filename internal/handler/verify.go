@@ -70,31 +70,17 @@ func VerifyHandler(decisionSvc DecisionService, cfg *static.Config) http.Handler
 			return
 		}
 
-		// Build response
-		response := CheckResponse{
-			IP:               ip.String(),
-			Host:             host,
-			Path:             path,
-			Allowed:          dec.Allowed,
-			Reason:           dec.Reason,
-			Rule:             dec.Rule,
-			MatchedRules:     dec.MatchedRules,
-			EvaluationTimeNS: dec.EvaluationTimeNS,
-		}
-
-		// Set content type
-		w.Header().Set("Content-Type", "application/json")
-
-		// Set status code based on decision
+		// Set status code and response based on decision
 		if dec.Allowed {
 			w.WriteHeader(cfg.Status.Allow)
 		} else {
 			w.WriteHeader(cfg.Status.Deny)
-		}
-
-		// Write response
-		if err := json.NewEncoder(w).Encode(response); err != nil {
-			// Log error but response already started
+			// Return JSON response with Access Denied message
+			response := map[string]string{"message": "Access Denied"}
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(response); err != nil {
+				// Log error but response already started
+			}
 		}
 	}
 }

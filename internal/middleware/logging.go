@@ -1,7 +1,6 @@
 package middleware
 
 import (
-
 	"net/http"
 	"time"
 
@@ -22,13 +21,14 @@ func Logger(cfg *static.Config) func(http.Handler) http.Handler {
 
 			duration := time.Since(start)
 
-			// Log the request
+			// Log the request with duration in nanoseconds
 			log.Info().
 				Str("method", r.Method).
 				Str("path", r.URL.Path).
 				Str("remote_addr", r.RemoteAddr).
 				Int("status", wrapped.status).
-				Dur("duration", duration).
+				Int64("duration_ns", duration.Nanoseconds()).
+				Dur("duration_ms", duration).
 				Msg("request completed")
 		})
 	}

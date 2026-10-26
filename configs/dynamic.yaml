@@ -61,8 +61,6 @@ rules:
     from: "*"           # Exact domain
     path: "*"                    # Wildcard path
     precedence: deny                    # Optional, default is "deny"
-    allow:
-      - ip_list: admin-ips
     deny:
       - ip_list: blacklist-global
   # Example 1: Deny precedence (default) - deny wins if both match

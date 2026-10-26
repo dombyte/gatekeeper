@@ -72,6 +72,9 @@ func serveRunE(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to initialize IP manager: %w", err)
 	}
 
+	// Start watching IP list source files for changes
+	ipManager.StartWatching()
+
 	// Initialize Decision Service
 	decisionSvc, err := decision.NewDecisionService(dynamicCfg.Rules, ipManager)
 	if err != nil {

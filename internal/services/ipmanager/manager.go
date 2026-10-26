@@ -1,16 +1,20 @@
 package ipmanager
 
 import (
-
 	"bufio"
 	"fmt"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
+	"github.com/fsnotify/fsnotify"
 	"github.com/gaissmai/bart"
 	"github.com/dombyte/gatekeeper/internal/config/dynamic"
+	"github.com/rs/zerolog/log"
 )
 
 // IPMatcher provides IP matching using bart.Lite
@@ -40,53 +44,71 @@ func (m *IPMatcher) Size() int {
 	return m.list.Size()
 }
 
-// Insert inserts a prefix into the list
-func (m *IPMatcher) Insert(prefix netip.Prefix) {
-	m.list.Insert(prefix)
+// Insert inserts a prefix into the list and returns a new matcher
+// This is used during initialization to build the list immutably
+func (m *IPMatcher) Insert(prefix netip.Prefix) *IPMatcher {
+	newList := m.list.InsertPersist(prefix)
+	return &IPMatcher{list: newList}
 }
 
-// Manager provides IP list management
+// Manager provides IP list management with lock-free concurrent reads
 type Manager struct {
-	matchers map[string]*IPMatcher
-	mu       sync.RWMutex
-	config   map[string]dynamic.IPListConfig
+	// matchers is accessed atomically via atomic.Pointer
+	matchersAtomic atomic.Pointer[map[string]*IPMatcher]
+	// mu protects writes to matchers
+	mu     sync.Mutex
+	config map[string]dynamic.IPListConfig
 }
 
 // NewIPManager creates a new IP Manager
 func NewIPManager(ipListConfig map[string]dynamic.IPListConfig) (*Manager, error) {
 	m := &Manager{
-		matchers: make(map[string]*IPMatcher),
-		config:   ipListConfig,
+		matchersAtomic: atomic.Pointer[map[string]*IPMatcher]{},
+		config:         ipListConfig,
 	}
+
+	// Create initial matchers map
+	matchers := make(map[string]*IPMatcher)
 
 	// Load all IP lists
 	for name, cfg := range ipListConfig {
-		if err := m.loadIPList(name, cfg); err != nil {
+		matcher, err := m.loadIPList(name, cfg)
+		if err != nil {
 			return nil, fmt.Errorf("failed to load IP list '%s': %w", name, err)
 		}
+		matchers[name] = matcher
 	}
+
+	// Atomically store the initial matchers
+	m.matchersAtomic.Store(&matchers)
 
 	return m, nil
 }
 
-// Contains checks if an IP is in a named list
+// Contains checks if an IP is in a named list (lock-free read)
 func (m *Manager) Contains(listName string, ip netip.Addr) bool {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	// Atomically load the current matchers map
+	matchersPtr := m.matchersAtomic.Load()
+	if matchersPtr == nil {
+		return false
+	}
 
-	matcher, ok := m.matchers[listName]
+	matcher, ok := (*matchersPtr)[listName]
 	if !ok {
 		return false
 	}
 	return matcher.Contains(ip)
 }
 
-// Size returns the number of entries in a named list
+// Size returns the number of entries in a named list (lock-free read)
 func (m *Manager) Size(listName string) int {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	// Atomically load the current matchers map
+	matchersPtr := m.matchersAtomic.Load()
+	if matchersPtr == nil {
+		return 0
+	}
 
-	matcher, ok := m.matchers[listName]
+	matcher, ok := (*matchersPtr)[listName]
 	if !ok {
 		return 0
 	}
@@ -100,38 +122,199 @@ func (m *Manager) Reload(ipListConfig map[string]dynamic.IPListConfig) error {
 
 	m.config = ipListConfig
 
+	// Create a new matchers map
+	newMatchers := make(map[string]*IPMatcher)
+
 	// Reload each list
 	for name, cfg := range ipListConfig {
-		if err := m.loadIPList(name, cfg); err != nil {
+		matcher, err := m.loadIPList(name, cfg)
+		if err != nil {
 			return fmt.Errorf("failed to reload IP list '%s': %w", name, err)
 		}
+		newMatchers[name] = matcher
 	}
 
-	// Remove lists that are no longer in config
-	for name := range m.matchers {
-		if _, ok := ipListConfig[name]; !ok {
-			delete(m.matchers, name)
-		}
-	}
+	// Atomically swap the matchers
+	m.matchersAtomic.Store(&newMatchers)
 
 	return nil
 }
 
 // GetListNames returns the names of all loaded IP lists
 func (m *Manager) GetListNames() []string {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	// Atomically load the current matchers map
+	matchersPtr := m.matchersAtomic.Load()
+	if matchersPtr == nil {
+		return []string{}
+	}
 
-	names := make([]string, 0, len(m.matchers))
-	for name := range m.matchers {
+	names := make([]string, 0, len(*matchersPtr))
+	for name := range *matchersPtr {
 		names = append(names, name)
 	}
 	return names
 }
 
+// GetSourceFilePaths returns all file paths from IP list sources
+// and a mapping from file path to list names
+func (m *Manager) GetSourceFilePaths() ([]string, map[string][]string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	var paths []string
+	fileToLists := make(map[string][]string)
+	
+	for listName, cfg := range m.config {
+		for _, source := range cfg {
+			if source.File != "" {
+				// Get absolute path
+				absPath, err := filepath.Abs(source.File)
+				if err != nil {
+					log.Warn().Err(err).Str("file", source.File).Msg("failed to get absolute path")
+					continue
+				}
+				paths = append(paths, absPath)
+				fileToLists[absPath] = append(fileToLists[absPath], listName)
+			}
+		}
+	}
+	return paths, fileToLists
+}
+
+// StartWatching starts watching all IP list source files for changes
+func (m *Manager) StartWatching() {
+	filePaths, fileToLists := m.GetSourceFilePaths()
+	if len(filePaths) == 0 {
+		log.Debug().Msg("no IP list source files to watch")
+		return
+	}
+
+	watcher, err := fsnotify.NewWatcher()
+	if err != nil {
+		log.Error().Err(err).Msg("failed to create IP list file watcher")
+		return
+	}
+
+	// Add all files to watch
+	for _, path := range filePaths {
+		if err := watcher.Add(path); err != nil {
+			log.Warn().Err(err).Str("path", path).Msg("failed to watch IP list file")
+		}
+	}
+
+	log.Debug().Int("count", len(filePaths)).Msg("watching IP list source files")
+
+	go func() {
+		for {
+			select {
+			case event, ok := <-watcher.Events:
+				if !ok {
+					return
+				}
+
+				// Only handle write and create events
+				if event.Op&(fsnotify.Write|fsnotify.Create) == 0 {
+					continue
+				}
+
+				// Debounce: wait 100ms to ensure the file write is complete
+				time.Sleep(100 * time.Millisecond)
+
+				// Get absolute path of the changed file
+				absPath, err := filepath.Abs(event.Name)
+				if err != nil {
+					log.Warn().Err(err).Str("file", event.Name).Msg("failed to get absolute path")
+					continue
+				}
+
+				// Find which IP lists use this file
+				listNames := fileToLists[absPath]
+				if len(listNames) == 0 {
+					log.Warn().Str("file", absPath).Msg("changed file not associated with any IP list")
+					continue
+				}
+
+				// Reload only the affected IP lists
+				for _, listName := range listNames {
+					if err := m.ReloadList(listName); err != nil {
+						log.Error().Err(err).Str("list", listName).Str("file", absPath).Msg("failed to reload IP list")
+					} else {
+						log.Info().Str("file", absPath).Str("list", listName).Msg("IP list file changed, reloaded")
+					}
+				}
+
+			case err, ok := <-watcher.Errors:
+				if !ok {
+					return
+				}
+				log.Error().Err(err).Msg("IP list file watcher error")
+			}
+		}
+	}()
+}
+
+// ReloadList reloads a single IP list by name
+func (m *Manager) ReloadList(listName string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	cfg, ok := m.config[listName]
+	if !ok {
+		return fmt.Errorf("IP list '%s' not found", listName)
+	}
+
+	// Reload just this one list
+	matcher, err := m.loadIPList(listName, cfg)
+	if err != nil {
+		return fmt.Errorf("failed to reload IP list '%s': %w", listName, err)
+	}
+
+	// Get current matchers
+	currentMatchersPtr := m.matchersAtomic.Load()
+	if currentMatchersPtr == nil {
+		return fmt.Errorf("no matchers loaded")
+	}
+
+	// Create a new map with the updated list
+	newMatchers := make(map[string]*IPMatcher)
+	for name, m := range *currentMatchersPtr {
+		newMatchers[name] = m
+	}
+	newMatchers[listName] = matcher
+
+	// Atomically swap the matchers
+	m.matchersAtomic.Store(&newMatchers)
+
+	return nil
+}
+
+// ReloadFromConfig reloads all IP lists using the stored configuration
+func (m *Manager) ReloadFromConfig() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	// Create a new matchers map
+	newMatchers := make(map[string]*IPMatcher)
+
+	// Reload each list
+	for name, cfg := range m.config {
+		matcher, err := m.loadIPList(name, cfg)
+		if err != nil {
+			return fmt.Errorf("failed to reload IP list '%s': %w", name, err)
+		}
+		newMatchers[name] = matcher
+	}
+
+	// Atomically swap the matchers
+	m.matchersAtomic.Store(&newMatchers)
+
+	return nil
+}
+
 // loadIPList loads an IP list from its configuration
-func (m *Manager) loadIPList(name string, cfg dynamic.IPListConfig) error {
-	l := NewIPLite()
+func (m *Manager) loadIPList(name string, cfg dynamic.IPListConfig) (*IPMatcher, error) {
+	// Start with an empty list
+	matcher := NewIPMatcher(NewIPLite())
 
 	// Load all sources for this list
 	for _, source := range cfg {
@@ -140,13 +323,13 @@ func (m *Manager) loadIPList(name string, cfg dynamic.IPListConfig) error {
 			// Continue with other sources on error
 			continue
 		}
+		// Build the list immutably using InsertPersist
 		for _, entry := range entries {
-			l.Insert(entry)
+			matcher = matcher.Insert(entry)
 		}
 	}
 
-	m.matchers[name] = NewIPMatcher(l)
-	return nil
+	return matcher, nil
 }
 
 // loadSource loads entries from a source

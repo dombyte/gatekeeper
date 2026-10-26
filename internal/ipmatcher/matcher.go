@@ -21,6 +21,7 @@ func NewMatcher(list *bart.Lite) *Matcher {
 
 // NewMatcherFromEntries creates a new IP matcher from a list of IP entries
 func NewMatcherFromEntries(entries []string) (*Matcher, error) {
+	// Build the list immutably using InsertPersist
 	l := &bart.Lite{}
 	for _, entry := range entries {
 		// Parse the entry
@@ -33,7 +34,7 @@ func NewMatcherFromEntries(entries []string) (*Matcher, error) {
 			}
 			prefix = netip.PrefixFrom(addr, addr.BitLen())
 		}
-		l.Insert(prefix)
+		l = l.InsertPersist(prefix)
 	}
 	return NewMatcher(l), nil
 }
