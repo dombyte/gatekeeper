@@ -79,54 +79,72 @@ func (r *Rule) Match(host, path string) bool {
 }
 
 // matchDomain checks if a domain matches a pattern
+// Optimized to avoid string allocations
 func matchDomain(pattern, domain string) bool {
 	// Exact match
 	if pattern == domain {
 		return true
 	}
 
-	// Wildcard match
-	if strings.HasPrefix(pattern, "*") {
-		suffix := strings.TrimPrefix(pattern, "*")
-		return strings.HasSuffix(domain, suffix)
-	}
-
-	// Subdomain match (pattern like "*.example.com")
-	if strings.HasPrefix(pattern, "*.") {
-		baseDomain := strings.TrimPrefix(pattern, "*.")
-		// Check if domain ends with baseDomain
-		if !strings.HasSuffix(domain, baseDomain) {
-			return false
+	// Wildcard match (e.g., "*example.com")
+	if len(pattern) > 0 && pattern[0] == '*' {
+		// Check suffix without allocating
+		if len(pattern) == 1 {
+			return true // "*" matches everything
 		}
-		// Check if the part before baseDomain is non-empty
-		prefix := strings.TrimSuffix(domain, baseDomain)
-		return strings.HasSuffix(prefix, ".") || prefix == ""
+		// pattern is "*suffix" or "*.domain"
+		if pattern[1] == '.' {
+			// Subdomain match: "*.example.com"
+			baseDomain := pattern[2:] // Skip "*."
+			if len(domain) < len(baseDomain) {
+				return false
+			}
+			// Check domain ends with baseDomain
+			if domain[len(domain)-len(baseDomain):] != baseDomain {
+				return false
+			}
+			// Check there's a dot or start before baseDomain
+			if len(domain) == len(baseDomain) {
+				return true
+			}
+			return domain[len(domain)-len(baseDomain)-1] == '.'
+		}
+		// Simple suffix match: "*suffix"
+		return strings.HasSuffix(domain, pattern[1:])
 	}
 
 	return false
 }
 
 // matchPath checks if a path matches a pattern
+// Optimized to avoid string allocations
 func matchPath(pattern, path string) bool {
 	// Exact match
 	if pattern == path {
 		return true
 	}
 
-	// Wildcard match at the end
-	if strings.HasSuffix(pattern, "/*") {
-		prefix := strings.TrimSuffix(pattern, "/*")
-		return strings.HasPrefix(path, prefix) || path == prefix
+	plen := len(pattern)
+	// Wildcard match at the end (e.g., "/path/*")
+	if plen > 1 && pattern[plen-2:] == "/*" {
+		prefix := pattern[:plen-2]
+		return strings.HasPrefix(path, prefix)
 	}
 
-	// Wildcard in the middle
+	// Wildcard in the middle (e.g., "/path/*/file")
 	if strings.Contains(pattern, "*") {
-		// Simple wildcard matching
-		parts := strings.Split(pattern, "*")
-		if len(parts) != 2 {
-			return false
+		// Find the wildcard position
+		starIdx := strings.Index(pattern, "*")
+		// For simplicity, handle single wildcard
+		if starIdx > 0 && starIdx < plen-1 {
+			prefix := pattern[:starIdx]
+			suffix := pattern[starIdx+1:]
+			return strings.HasPrefix(path, prefix) && strings.HasSuffix(path, suffix)
 		}
-		return strings.HasPrefix(path, parts[0]) && strings.HasSuffix(path, parts[1])
+		// "*" alone matches everything
+		if plen == 1 && pattern[0] == '*' {
+			return true
+		}
 	}
 
 	return false
@@ -215,17 +233,15 @@ func (rl RuleList) Match(host, path string) []*Rule {
 }
 
 // MostSpecific returns the most specific matching rule
+// More efficient: finds the most specific in a single pass
 func (rl RuleList) MostSpecific(host, path string) *Rule {
-	matched := rl.Match(host, path)
-	if len(matched) == 0 {
-		return nil
-	}
-
-	// Find the rule with highest specificity
-	mostSpecific := matched[0]
-	for _, rule := range matched[1:] {
-		if rule.Specificity > mostSpecific.Specificity {
-			mostSpecific = rule
+	var mostSpecific *Rule
+	
+	for _, rule := range rl {
+		if rule.Match(host, path) {
+			if mostSpecific == nil || rule.Specificity > mostSpecific.Specificity {
+				mostSpecific = rule
+			}
 		}
 	}
 

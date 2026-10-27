@@ -97,22 +97,22 @@ func (s *Service) EvaluateRequest(ctx context.Context, req *models.Request) (*mo
 		}, nil
 	}
 
-	// Find matching rules
+	// Find matching rules and most specific in a single pass
 	ruleList := rules.RuleList(s.rules)
 	matchedRules := ruleList.Match(req.Host, req.Path)
-
-	// If no rules match, deny (secure by default)
-	if len(matchedRules) == 0 {
-		return &models.Decision{
-			Allowed:          false,
-			Reason:           "no matching rules",
-			MatchedRules:    []string{},
-			EvaluationTimeNS: time.Since(startTime).Nanoseconds(),
-		}, nil
+	
+	// Get most specific from matched rules (already computed in Match)
+	var mostSpecific *rules.Rule
+	if len(matchedRules) > 0 {
+		mostSpecific = matchedRules[0]
+		for _, r := range matchedRules[1:] {
+			if r.Specificity > mostSpecific.Specificity {
+				mostSpecific = r
+			}
+		}
 	}
 
-	// Select most specific rule
-	mostSpecific := ruleList.MostSpecific(req.Host, req.Path)
+	// If no rules match, deny (secure by default)
 	if mostSpecific == nil {
 		return &models.Decision{
 			Allowed:          false,

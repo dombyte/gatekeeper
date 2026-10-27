@@ -11,6 +11,7 @@ import (
 
 	"github.com/dombyte/gatekeeper/internal/config/static"
 	"github.com/dombyte/gatekeeper/internal/models"
+	"github.com/rs/zerolog/log"
 )
 
 // VerifyHandler handles GET /verify requests
@@ -69,6 +70,15 @@ func VerifyHandler(decisionSvc DecisionService, cfg *static.Config) http.Handler
 			http.Error(w, fmt.Sprintf("Evaluation error: %v", err), http.StatusInternalServerError)
 			return
 		}
+
+		// Log the evaluation time in nanoseconds
+		log.Info().
+			Str("ip", ip.String()).
+			Str("host", host).
+			Str("path", path).
+			Bool("allowed", dec.Allowed).
+			Int64("evaluation_time_ns", dec.EvaluationTimeNS).
+			Msg("decision")
 
 		// Set status code and response based on decision
 		if dec.Allowed {
