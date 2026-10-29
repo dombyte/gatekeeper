@@ -147,6 +147,76 @@ func (s *Service) EvaluateIP(ctx context.Context, ip string, host, path string) 
 	return nil, nil
 }
 
+// EvaluateRuleByName evaluates a request against a specific rule by name
+// When using rule-name explicitly, we skip the from/path match check for performance
+// and directly evaluate the rule's allow/deny conditions
+func (s *Service) EvaluateRuleByName(ctx context.Context, ruleName string, req *models.Request) (*models.Decision, error) {
+	startTime := time.Now()
+
+	// Find the rule by name
+	var rule *rules.Rule
+	for _, r := range s.rules {
+		if r.Name == ruleName {
+			rule = r
+			break
+		}
+	}
+
+	if rule == nil {
+		return &models.Decision{
+			Allowed:          false,
+			Reason:           "rule not found: " + ruleName,
+			EvaluationTimeNS: time.Since(startTime).Nanoseconds(),
+		}, nil
+	}
+
+	// Skip from/path matching when rule is explicitly specified by name
+	// Directly evaluate the rule's allow/deny conditions
+	dec, err := s.evaluateRule(rule, req)
+	if err != nil {
+		return nil, err
+	}
+
+	dec.Rule = ruleName
+	dec.EvaluationTimeNS = time.Since(startTime).Nanoseconds()
+
+	return dec, nil
+}
+
+// GetRuleNames returns a list of all rule names
+func (s *Service) GetRuleNames() []string {
+	names := make([]string, len(s.rules))
+	for i, r := range s.rules {
+		names[i] = r.Name
+	}
+	return names
+}
+
+// GetRules returns a list of all rules (for debug output)
+func (s *Service) GetRules() []*rules.Rule {
+	return s.rules
+}
+
+// GetIPListNames returns the names of all IP lists
+func (s *Service) GetIPListNames() []string {
+	// The ipManager is conditions.IPListChecker which is an interface
+	// We need to check if it has GetListNames method
+	if listChecker, ok := s.ipManager.(interface{ GetListNames() []string }); ok {
+		return listChecker.GetListNames()
+	}
+	return []string{}
+}
+
+// GetIPListSize returns the size of a specific IP list
+func (s *Service) GetIPListSize(listName string) int {
+	// The ipManager is conditions.IPListChecker which is an interface
+	// We need to check if it has Size method
+	if listChecker, ok := s.ipManager.(interface{ Size(listName string) int }); ok {
+		return listChecker.Size(listName)
+	}
+	return 0
+}
+
 // evaluateRule evaluates a single rule against a request
 func (s *Service) evaluateRule(rule *rules.Rule, req *models.Request) (*models.Decision, error) {
 	hasAllow := rule.Allow != nil

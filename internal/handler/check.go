@@ -9,6 +9,7 @@ import (
 	"net/http"
 
 	"github.com/dombyte/gatekeeper/internal/config/static"
+	"github.com/dombyte/gatekeeper/internal/rules"
 	"github.com/dombyte/gatekeeper/internal/models"
 )
 
@@ -35,6 +36,11 @@ type CheckResponse struct {
 // DecisionService is the interface for decision making
 type DecisionService interface {
 	EvaluateRequest(ctx context.Context, req *models.Request) (*models.Decision, error)
+	EvaluateRuleByName(ctx context.Context, ruleName string, req *models.Request) (*models.Decision, error)
+	GetRuleNames() []string
+	GetRules() []*rules.Rule
+	GetIPListNames() []string
+	GetIPListSize(listName string) int
 }
 
 // CheckHandler handles POST /check requests

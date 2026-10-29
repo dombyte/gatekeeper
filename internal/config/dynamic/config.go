@@ -79,11 +79,13 @@ func Validate(cfg *Config) error {
 		if rule.Name == "" {
 			return fmt.Errorf("rule %d: name cannot be empty", i+1)
 		}
+		// From and Path are optional - if not provided, rule matches all
+		// This allows for rules that match based on IP conditions only
 		if rule.From == "" {
-			return fmt.Errorf("rule '%s': from field cannot be empty", rule.Name)
+			cfg.Rules[i].From = "*"
 		}
 		if rule.Path == "" {
-			return fmt.Errorf("rule '%s': path field cannot be empty", rule.Name)
+			cfg.Rules[i].Path = "*"
 		}
 
 		// Validate precedence

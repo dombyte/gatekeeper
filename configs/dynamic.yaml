@@ -63,6 +63,7 @@ rules:
     precedence: deny                    # Optional, default is "deny"
     deny:
       - ip_list: blacklist-global
+
   # Example 1: Deny precedence (default) - deny wins if both match
   - name: strict-admin
     from: "admin.example.com"           # Exact domain

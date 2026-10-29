@@ -18,13 +18,14 @@ func RegisterRoutes(router chi.Router, cfg *static.Config, decisionSvc handler.D
 
 	// Verify endpoint
 	router.Get("/verify", handler.VerifyHandler(decisionSvc, cfg))
+	router.Get("/verify/{rule-name}", handler.VerifyRuleHandler(decisionSvc, cfg))
 
 	// Debug endpoints (only enabled when log level is DEBUG)
 	if cfg.Log.Level == "DEBUG" {
 		router.Route("/debug", func(r chi.Router) {
 			r.Get("/", handler.DebugHandler(cfg))
 			r.Get("/reload", handler.DebugReloadHandler())
-			r.Get("/config", handler.DebugConfigHandler())
+			r.Get("/config", handler.DebugConfigHandler(decisionSvc))
 		})
 	}
 }
