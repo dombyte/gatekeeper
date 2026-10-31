@@ -74,6 +74,17 @@ rules:
     deny:
       - ip_list: blacklist-global
 
+  - name: strict-admin2
+    from: "*.example.com"           # Exact domain
+    path: "/admin/*"                    # Wildcard path
+    precedence: deny                    # Optional, default is "deny"
+    allow:
+      - ip_list: admin-ips
+    deny:
+      - ip_list: blacklist-global
+
+
+
   # Example 2: Allow precedence - allow wins even if in deny list
   - name: lenient-api
     from: "api.example.com"

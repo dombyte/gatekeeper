@@ -53,11 +53,17 @@ func LoadConfigFromViper(v *viper.Viper) (*Config, error) {
 
 // Validate validates the dynamic configuration
 func Validate(cfg *Config) error {
-	// Validate IP lists
+	// Validate IP lists - check for duplicate names
+	ipListNames := make(map[string]bool)
 	for name, listCfg := range cfg.IPList {
 		if name == "" {
 			return fmt.Errorf("IP list name cannot be empty")
 		}
+		if ipListNames[name] {
+			return fmt.Errorf("duplicate IP list name: '%s'", name)
+		}
+		ipListNames[name] = true
+
 		if len(listCfg) == 0 {
 			return fmt.Errorf("IP list '%s' has no sources", name)
 		}
@@ -74,11 +80,17 @@ func Validate(cfg *Config) error {
 		}
 	}
 
-	// Validate rules
+	// Validate rules - check for duplicate names
+	ruleNames := make(map[string]bool)
 	for i, rule := range cfg.Rules {
 		if rule.Name == "" {
 			return fmt.Errorf("rule %d: name cannot be empty", i+1)
 		}
+		if ruleNames[rule.Name] {
+			return fmt.Errorf("duplicate rule name: '%s'", rule.Name)
+		}
+		ruleNames[rule.Name] = true
+
 		// From and Path are optional - if not provided, rule matches all
 		// This allows for rules that match based on IP conditions only
 		if rule.From == "" {
