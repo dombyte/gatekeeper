@@ -1,7 +1,6 @@
 package decision
 
 import (
-
 	"context"
 	"time"
 
@@ -100,7 +99,7 @@ func (s *Service) EvaluateRequest(ctx context.Context, req *models.Request) (*mo
 	// Find matching rules and most specific in a single pass
 	ruleList := rules.RuleList(s.rules)
 	matchedRules := ruleList.Match(req.Host, req.Path)
-	
+
 	// Get most specific from matched rules (already computed in Match)
 	var mostSpecific *rules.Rule
 	if len(matchedRules) > 0 {
@@ -154,13 +153,7 @@ func (s *Service) EvaluateRuleByName(ctx context.Context, ruleName string, req *
 	startTime := time.Now()
 
 	// Find the rule by name
-	var rule *rules.Rule
-	for _, r := range s.rules {
-		if r.Name == ruleName {
-			rule = r
-			break
-		}
-	}
+	rule := s.findRuleByName(ruleName)
 
 	if rule == nil {
 		return &models.Decision{
@@ -181,6 +174,16 @@ func (s *Service) EvaluateRuleByName(ctx context.Context, ruleName string, req *
 	dec.EvaluationTimeNS = time.Since(startTime).Nanoseconds()
 
 	return dec, nil
+}
+
+// findRuleByName finds a rule by its name
+func (s *Service) findRuleByName(name string) *rules.Rule {
+	for _, r := range s.rules {
+		if r.Name == name {
+			return r
+		}
+	}
+	return nil
 }
 
 // GetRuleNames returns a list of all rule names
@@ -224,104 +227,17 @@ func (s *Service) evaluateRule(rule *rules.Rule, req *models.Request) (*models.D
 
 	// Case 1: Both allow and deny defined
 	if hasAllow && hasDeny {
-		allowMatch, err := s.evaluator.Evaluate(rule.Allow, req.IP)
-		if err != nil {
-			return nil, err
-		}
-
-		denyMatch, err := s.evaluator.Evaluate(rule.Deny, req.IP)
-		if err != nil {
-			return nil, err
-		}
-
-		// Apply precedence
-		if rule.Precedence == "allow" {
-			// Allow precedence: allow wins if both match
-			if allowMatch {
-				return &models.Decision{
-					Allowed: true,
-					Reason: "allowed by rule: " + rule.Name,
-					Rule:   rule.Name,
-				}, nil
-			}
-			if denyMatch {
-				return &models.Decision{
-					Allowed: false,
-					Reason: "denied by rule: " + rule.Name,
-					Rule:   rule.Name,
-				}, nil
-			}
-			// Neither matches
-			return &models.Decision{
-				Allowed: false,
-				Reason: "no matching condition in rule: " + rule.Name,
-				Rule:   rule.Name,
-			}, nil
-		} else {
-			// Deny precedence (default): deny wins if both match
-			if denyMatch {
-				return &models.Decision{
-					Allowed: false,
-					Reason: "denied by rule: " + rule.Name,
-					Rule:   rule.Name,
-				}, nil
-			}
-			if allowMatch {
-				return &models.Decision{
-					Allowed: true,
-					Reason: "allowed by rule: " + rule.Name,
-					Rule:   rule.Name,
-				}, nil
-			}
-			// Neither matches
-			return &models.Decision{
-				Allowed: false,
-				Reason: "no matching condition in rule: " + rule.Name,
-				Rule:   rule.Name,
-			}, nil
-		}
+		return s.evaluateRuleBothConditions(rule, req)
 	}
 
 	// Case 2: Only allow defined (whitelist mode)
 	if hasAllow && !hasDeny {
-		allowMatch, err := s.evaluator.Evaluate(rule.Allow, req.IP)
-		if err != nil {
-			return nil, err
-		}
-		if allowMatch {
-			return &models.Decision{
-				Allowed: true,
-				Reason: "allowed by rule: " + rule.Name,
-				Rule:   rule.Name,
-			}, nil
-		}
-		// Not in allow list -> deny everything else
-		return &models.Decision{
-			Allowed: false,
-			Reason: "not in allow list for rule: " + rule.Name,
-			Rule:   rule.Name,
-		}, nil
+		return s.evaluateRuleAllowOnly(rule, req)
 	}
 
 	// Case 3: Only deny defined (blacklist mode)
 	if !hasAllow && hasDeny {
-		denyMatch, err := s.evaluator.Evaluate(rule.Deny, req.IP)
-		if err != nil {
-			return nil, err
-		}
-		if denyMatch {
-			return &models.Decision{
-				Allowed: false,
-				Reason: "denied by rule: " + rule.Name,
-				Rule:   rule.Name,
-			}, nil
-		}
-		// Not in deny list -> allow everything else
-		return &models.Decision{
-			Allowed: true,
-			Reason: "not in deny list for rule: " + rule.Name,
-			Rule:   rule.Name,
-		}, nil
+		return s.evaluateRuleDenyOnly(rule, req)
 	}
 
 	// Case 4: Neither defined
@@ -329,6 +245,113 @@ func (s *Service) evaluateRule(rule *rules.Rule, req *models.Request) (*models.D
 	return &models.Decision{
 		Allowed: false,
 		Reason: "no conditions in rule: " + rule.Name,
+		Rule:   rule.Name,
+	}, nil
+}
+
+// evaluateRuleBothConditions evaluates a rule with both allow and deny conditions
+func (s *Service) evaluateRuleBothConditions(rule *rules.Rule, req *models.Request) (*models.Decision, error) {
+	allowMatch, err := s.evaluator.Evaluate(rule.Allow, req.IP)
+	if err != nil {
+		return nil, err
+	}
+
+	denyMatch, err := s.evaluator.Evaluate(rule.Deny, req.IP)
+	if err != nil {
+		return nil, err
+	}
+
+	// Apply precedence
+	if rule.Precedence == "allow" {
+		return s.applyAllowPrecedence(allowMatch, denyMatch, rule)
+	}
+	return s.applyDenyPrecedence(allowMatch, denyMatch, rule)
+}
+
+// applyAllowPrecedence applies allow-first precedence logic
+func (s *Service) applyAllowPrecedence(allowMatch, denyMatch bool, rule *rules.Rule) (*models.Decision, error) {
+	if allowMatch {
+		return &models.Decision{
+			Allowed: true,
+			Reason: "allowed by rule: " + rule.Name,
+			Rule:   rule.Name,
+		}, nil
+	}
+	if denyMatch {
+		return &models.Decision{
+			Allowed: false,
+			Reason: "denied by rule: " + rule.Name,
+			Rule:   rule.Name,
+		}, nil
+	}
+	return &models.Decision{
+		Allowed: false,
+		Reason: "no matching condition in rule: " + rule.Name,
+		Rule:   rule.Name,
+	}, nil
+}
+
+// applyDenyPrecedence applies deny-first precedence logic
+func (s *Service) applyDenyPrecedence(allowMatch, denyMatch bool, rule *rules.Rule) (*models.Decision, error) {
+	if denyMatch {
+		return &models.Decision{
+			Allowed: false,
+			Reason: "denied by rule: " + rule.Name,
+			Rule:   rule.Name,
+		}, nil
+	}
+	if allowMatch {
+		return &models.Decision{
+			Allowed: true,
+			Reason: "allowed by rule: " + rule.Name,
+			Rule:   rule.Name,
+		}, nil
+	}
+	return &models.Decision{
+		Allowed: false,
+		Reason: "no matching condition in rule: " + rule.Name,
+		Rule:   rule.Name,
+	}, nil
+}
+
+// evaluateRuleAllowOnly evaluates a rule with only allow conditions (whitelist mode)
+func (s *Service) evaluateRuleAllowOnly(rule *rules.Rule, req *models.Request) (*models.Decision, error) {
+	allowMatch, err := s.evaluator.Evaluate(rule.Allow, req.IP)
+	if err != nil {
+		return nil, err
+	}
+	if allowMatch {
+		return &models.Decision{
+			Allowed: true,
+			Reason: "allowed by rule: " + rule.Name,
+			Rule:   rule.Name,
+		}, nil
+	}
+	// Not in allow list -> deny everything else
+	return &models.Decision{
+		Allowed: false,
+		Reason: "not in allow list for rule: " + rule.Name,
+		Rule:   rule.Name,
+	}, nil
+}
+
+// evaluateRuleDenyOnly evaluates a rule with only deny conditions (blacklist mode)
+func (s *Service) evaluateRuleDenyOnly(rule *rules.Rule, req *models.Request) (*models.Decision, error) {
+	denyMatch, err := s.evaluator.Evaluate(rule.Deny, req.IP)
+	if err != nil {
+		return nil, err
+	}
+	if denyMatch {
+		return &models.Decision{
+			Allowed: false,
+			Reason: "denied by rule: " + rule.Name,
+			Rule:   rule.Name,
+		}, nil
+	}
+	// Not in deny list -> allow everything else
+	return &models.Decision{
+		Allowed: true,
+		Reason: "not in deny list for rule: " + rule.Name,
 		Rule:   rule.Name,
 	}, nil
 }

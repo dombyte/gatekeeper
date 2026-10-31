@@ -163,7 +163,7 @@ func (m *Manager) GetSourceFilePaths() ([]string, map[string][]string) {
 
 	var paths []string
 	fileToLists := make(map[string][]string)
-	
+
 	for listName, cfg := range m.config {
 		for _, source := range cfg {
 			if source.File != "" {
@@ -204,53 +204,84 @@ func (m *Manager) StartWatching() {
 
 	log.Debug().Int("count", len(filePaths)).Msg("watching IP list source files")
 
-	go func() {
-		for {
-			select {
-			case event, ok := <-watcher.Events:
-				if !ok {
-					return
-				}
+	go m.watchFiles(watcher, fileToLists)
+}
 
-				// Only handle write and create events
-				if event.Op&(fsnotify.Write|fsnotify.Create) == 0 {
-					continue
-				}
-
-				// Debounce: wait 100ms to ensure the file write is complete
-				time.Sleep(100 * time.Millisecond)
-
-				// Get absolute path of the changed file
-				absPath, err := filepath.Abs(event.Name)
-				if err != nil {
-					log.Warn().Err(err).Str("file", event.Name).Msg("failed to get absolute path")
-					continue
-				}
-
-				// Find which IP lists use this file
-				listNames := fileToLists[absPath]
-				if len(listNames) == 0 {
-					log.Warn().Str("file", absPath).Msg("changed file not associated with any IP list")
-					continue
-				}
-
-				// Reload only the affected IP lists
-				for _, listName := range listNames {
-					if err := m.ReloadList(listName); err != nil {
-						log.Error().Err(err).Str("list", listName).Str("file", absPath).Msg("failed to reload IP list")
-					} else {
-						log.Info().Str("file", absPath).Str("list", listName).Msg("IP list file changed, reloaded")
-					}
-				}
-
-			case err, ok := <-watcher.Errors:
-				if !ok {
-					return
-				}
-				log.Error().Err(err).Msg("IP list file watcher error")
+// watchFiles watches for file changes and reloads affected IP lists
+func (m *Manager) watchFiles(watcher *fsnotify.Watcher, fileToLists map[string][]string) {
+	for {
+		select {
+		case event, ok := <-watcher.Events:
+			if !ok {
+				return
 			}
+			m.processWatcherEvent(event, fileToLists)
+
+		case err, ok := <-watcher.Errors:
+			if !ok {
+				return
+			}
+			m.processWatcherError(err)
 		}
-	}()
+	}
+}
+
+// processWatcherEvent processes a filesystem event
+func (m *Manager) processWatcherEvent(event fsnotify.Event, fileToLists map[string][]string) {
+	// Only handle write and create events
+	if event.Op&(fsnotify.Write|fsnotify.Create) == 0 {
+		return
+	}
+
+	// Debounce: wait 100ms to ensure the file write is complete
+	time.Sleep(100 * time.Millisecond)
+
+	// Handle file change
+	m.handleFileChangeEvent(event, nil, fileToLists)
+}
+
+// processWatcherError processes a watcher error
+func (m *Manager) processWatcherError(err error) {
+	log.Error().Err(err).Msg("IP list file watcher error")
+}
+
+// handleFileChangeEvent handles a single file change event
+func (m *Manager) handleFileChangeEvent(event fsnotify.Event, watcher *fsnotify.Watcher, fileToLists map[string][]string) {
+	_ = watcher
+
+	absPath, err := m.getAbsolutePath(event.Name)
+	if err != nil {
+		return
+	}
+
+	listNames := fileToLists[absPath]
+	if len(listNames) == 0 {
+		log.Warn().Str("file", absPath).Msg("changed file not associated with any IP list")
+		return
+	}
+
+	m.reloadAffectedLists(absPath, listNames)
+}
+
+// getAbsolutePath gets the absolute path from a file path
+func (m *Manager) getAbsolutePath(filePath string) (string, error) {
+	absPath, err := filepath.Abs(filePath)
+	if err != nil {
+		log.Warn().Err(err).Str("file", filePath).Msg("failed to get absolute path")
+		return "", err
+	}
+	return absPath, nil
+}
+
+// reloadAffectedLists reloads all IP lists affected by a file change
+func (m *Manager) reloadAffectedLists(filePath string, listNames []string) {
+	for _, listName := range listNames {
+		if err := m.ReloadList(listName); err != nil {
+			log.Error().Err(err).Str("list", listName).Str("file", filePath).Msg("failed to reload IP list")
+		} else {
+			log.Info().Str("file", filePath).Str("list", listName).Msg("IP list file changed, reloaded")
+		}
+	}
 }
 
 // ReloadList reloads a single IP list by name
@@ -277,8 +308,8 @@ func (m *Manager) ReloadList(listName string) error {
 
 	// Create a new map with the updated list
 	newMatchers := make(map[string]*IPMatcher)
-	for name, m := range *currentMatchersPtr {
-		newMatchers[name] = m
+	for name, matcher := range *currentMatchersPtr {
+		newMatchers[name] = matcher
 	}
 	newMatchers[listName] = matcher
 
@@ -356,33 +387,24 @@ func (m *Manager) loadFileSource(path string) ([]netip.Prefix, error) {
 	}
 	defer file.Close()
 
+	return m.parseFileEntries(file)
+}
+
+// parseFileEntries parses entries from a file scanner
+func (m *Manager) parseFileEntries(file *os.File) ([]netip.Prefix, error) {
 	var prefixes []netip.Prefix
 	scanner := bufio.NewScanner(file)
 	lineNum := 0
 
 	for scanner.Scan() {
 		lineNum++
-		line := strings.TrimSpace(scanner.Text())
-
-		// Skip empty lines and comments
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-
-		// Parse as prefix first
-		prefix, err := netip.ParsePrefix(line)
-		if err == nil {
-			prefixes = append(prefixes, prefix)
-			continue
-		}
-
-		// Try parsing as IP address
-		addr, err := netip.ParseAddr(line)
+		prefix, err := m.parseLine(lineNum, scanner.Text())
 		if err != nil {
-			return nil, fmt.Errorf("line %d: invalid IP or CIDR: %s", lineNum, line)
+			return nil, err
 		}
-		prefix = netip.PrefixFrom(addr, addr.BitLen())
-		prefixes = append(prefixes, prefix)
+		if prefix != nil {
+			prefixes = append(prefixes, *prefix)
+		}
 	}
 
 	if err := scanner.Err(); err != nil {
@@ -390,4 +412,28 @@ func (m *Manager) loadFileSource(path string) ([]netip.Prefix, error) {
 	}
 
 	return prefixes, nil
+}
+
+// parseLine parses a single line into a prefix
+func (m *Manager) parseLine(lineNum int, line string) (*netip.Prefix, error) {
+	line = strings.TrimSpace(line)
+
+	// Skip empty lines and comments
+	if line == "" || strings.HasPrefix(line, "#") {
+		return nil, nil
+	}
+
+	// Parse as prefix first
+	prefix, err := netip.ParsePrefix(line)
+	if err == nil {
+		return &prefix, nil
+	}
+
+	// Try parsing as IP address
+	addr, err := netip.ParseAddr(line)
+	if err != nil {
+		return nil, fmt.Errorf("line %d: invalid IP or CIDR: %s", lineNum, line)
+	}
+	prefix = netip.PrefixFrom(addr, addr.BitLen())
+	return &prefix, nil
 }

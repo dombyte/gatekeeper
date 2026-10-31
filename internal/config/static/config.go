@@ -1,7 +1,6 @@
 package static
 
 import (
-
 	"fmt"
 	"strings"
 
@@ -44,7 +43,28 @@ func LoadConfigFromFile(path string) (*Config, error) {
 
 // Validate validates the static configuration
 func Validate(cfg *Config) error {
-	// Validate log level
+	if err := validateLogConfig(cfg); err != nil {
+		return err
+	}
+	if err := validatePort(cfg); err != nil {
+		return err
+	}
+	if err := validateTimeout(cfg); err != nil {
+		return err
+	}
+	return validateStatusCodes(cfg)
+}
+
+// validateLogConfig validates log configuration
+func validateLogConfig(cfg *Config) error {
+	if err := validateLogLevel(cfg); err != nil {
+		return err
+	}
+	return validateLogFormat(cfg)
+}
+
+// validateLogLevel validates the log level
+func validateLogLevel(cfg *Config) error {
 	validLevels := map[string]bool{
 		"DEBUG": true,
 		"INFO":  true,
@@ -55,29 +75,45 @@ func Validate(cfg *Config) error {
 	if !validLevels[strings.ToUpper(cfg.Log.Level)] {
 		return fmt.Errorf("invalid log level: %s (must be one of DEBUG, INFO, WARN, ERROR, FATAL)", cfg.Log.Level)
 	}
+	return nil
+}
 
-	// Validate log format
+// validateLogFormat validates the log format
+func validateLogFormat(cfg *Config) error {
 	if cfg.Log.Format != "" && cfg.Log.Format != "json" && cfg.Log.Format != "console" {
 		return fmt.Errorf("invalid log format: %s (must be json or console)", cfg.Log.Format)
 	}
+	return nil
+}
 
-	// Validate port
+// validatePort validates the port number
+func validatePort(cfg *Config) error {
 	if cfg.Port < 1 || cfg.Port > 65535 {
 		return fmt.Errorf("invalid port: %d (must be between 1 and 65535)", cfg.Port)
 	}
+	return nil
+}
 
-	// Validate timeout
+// validateTimeout validates the timeout value
+func validateTimeout(cfg *Config) error {
 	if cfg.Timeout < 0 {
 		return fmt.Errorf("invalid timeout: %d (must be non-negative)", cfg.Timeout)
 	}
+	return nil
+}
 
-	// Validate status codes
-	if cfg.Status.Allow < 100 || cfg.Status.Allow > 599 {
-		return fmt.Errorf("invalid allow status code: %d (must be between 100 and 599)", cfg.Status.Allow)
+// validateStatusCodes validates HTTP status codes
+func validateStatusCodes(cfg *Config) error {
+	if err := validateStatusCode(cfg.Status.Allow, "allow"); err != nil {
+		return err
 	}
-	if cfg.Status.Deny < 100 || cfg.Status.Deny > 599 {
-		return fmt.Errorf("invalid deny status code: %d (must be between 100 and 599)", cfg.Status.Deny)
-	}
+	return validateStatusCode(cfg.Status.Deny, "deny")
+}
 
+// validateStatusCode validates a single HTTP status code
+func validateStatusCode(code int, name string) error {
+	if code < 100 || code > 599 {
+		return fmt.Errorf("invalid %s status code: %d (must be between 100 and 599)", name, code)
+	}
 	return nil
 }

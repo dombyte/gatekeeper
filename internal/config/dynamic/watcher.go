@@ -1,7 +1,6 @@
 package dynamic
 
 import (
-
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -45,51 +44,57 @@ func (w *Watcher) Watch() error {
 			if !ok {
 				return nil
 			}
-
-			// Only handle write and create events
-			if event.Op&(fsnotify.Write|fsnotify.Create) == 0 {
-				continue
-			}
-
-			// Debounce: wait 100ms to ensure the file write is complete
-			time.Sleep(100 * time.Millisecond)
-
-			// Check if the event is for our file
-			if event.Name != w.path {
-				continue
-			}
-
-			// Reload config
-			cfg, err := LoadConfig(w.path)
-			if err != nil {
-				log.Error().Err(err).Str("path", w.path).Msg("failed to reload config")
-				continue
-			}
-
-			// Validate config
-			if err := Validate(cfg); err != nil {
-				log.Error().Err(err).Str("path", w.path).Msg("invalid config after reload")
-				continue
-			}
-
-			// Call the callback
-			if err := w.callback(cfg); err != nil {
-				log.Error().Err(err).Msg("callback error")
-			}
+			w.processEvent(event)
 
 		case err, ok := <-watcher.Errors:
 			if !ok {
 				return nil
 			}
-			log.Error().Err(err).Msg("file watcher error")
+			w.processError(err)
 		}
 	}
 }
 
-// Close stops watching the file
-func (w *Watcher) Close() error {
-	if w.watcher != nil {
-		return w.watcher.Close()
+// processEvent processes a filesystem event
+func (w *Watcher) processEvent(event fsnotify.Event) {
+	// Only handle write and create events
+	if event.Op&(fsnotify.Write|fsnotify.Create) == 0 {
+		return
 	}
-	return nil
+
+	// Debounce: wait 100ms to ensure the file write is complete
+	time.Sleep(100 * time.Millisecond)
+
+	// Check if the event is for our file
+	if event.Name != w.path {
+		return
+	}
+
+	w.reloadAndNotify()
+}
+
+// processError processes a watcher error
+func (w *Watcher) processError(err error) {
+	log.Error().Err(err).Msg("file watcher error")
+}
+
+// reloadAndNotify reloads the config and calls the callback
+func (w *Watcher) reloadAndNotify() {
+	// Reload config
+	cfg, err := LoadConfig(w.path)
+	if err != nil {
+		log.Error().Err(err).Str("path", w.path).Msg("failed to reload config")
+		return
+	}
+
+	// Validate config
+	if err := Validate(cfg); err != nil {
+		log.Error().Err(err).Str("path", w.path).Msg("invalid config after reload")
+		return
+	}
+
+	// Call the callback
+	if err := w.callback(cfg); err != nil {
+		log.Error().Err(err).Msg("callback error")
+	}
 }

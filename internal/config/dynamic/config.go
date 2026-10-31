@@ -1,13 +1,10 @@
 package dynamic
 
 import (
-
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
-	"github.com/spf13/viper"
 	"gopkg.in/yaml.v3"
 )
 
@@ -39,136 +36,112 @@ func LoadConfig(path string) (*Config, error) {
 	return cfg, nil
 }
 
-// LoadConfigFromViper loads the dynamic configuration from viper
-func LoadConfigFromViper(v *viper.Viper) (*Config, error) {
-	cfg := DefaultConfig()
-
-	// Unmarshal into config
-	if err := v.Unmarshal(cfg); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal dynamic config: %w", err)
-	}
-
-	return cfg, nil
-}
-
 // Validate validates the dynamic configuration
 func Validate(cfg *Config) error {
-	// Validate IP lists - check for duplicate names
+	if err := validateIPLists(cfg); err != nil {
+		return err
+	}
+	return validateRules(cfg)
+}
+
+// validateIPLists validates IP list configurations
+func validateIPLists(cfg *Config) error {
 	ipListNames := make(map[string]bool)
 	for name, listCfg := range cfg.IPList {
-		if name == "" {
-			return fmt.Errorf("IP list name cannot be empty")
-		}
-		if ipListNames[name] {
-			return fmt.Errorf("duplicate IP list name: '%s'", name)
+		if err := validateIPList(name, listCfg, ipListNames); err != nil {
+			return err
 		}
 		ipListNames[name] = true
+	}
+	return nil
+}
 
-		if len(listCfg) == 0 {
-			return fmt.Errorf("IP list '%s' has no sources", name)
-		}
-		for _, source := range listCfg {
-			if source.File == "" && source.Remote == "" {
-				return fmt.Errorf("IP list source for '%s' must have either file or remote", name)
-			}
-			if source.File != "" && source.Remote != "" {
-				return fmt.Errorf("IP list source for '%s' cannot have both file and remote", name)
-			}
-			if source.MaxSize <= 0 {
-				source.MaxSize = 10 // Default to 10MB
-			}
+// validateIPList validates a single IP list configuration
+func validateIPList(name string, listCfg IPListConfig, existingNames map[string]bool) error {
+	if name == "" {
+		return fmt.Errorf("IP list name cannot be empty")
+	}
+	if existingNames[name] {
+		return fmt.Errorf("duplicate IP list name: '%s'", name)
+	}
+	if len(listCfg) == 0 {
+		return fmt.Errorf("IP list '%s' has no sources", name)
+	}
+	return validateIPListSources(name, listCfg)
+}
+
+// validateIPListSources validates sources for an IP list
+func validateIPListSources(listName string, sources IPListConfig) error {
+	for _, source := range sources {
+		if err := validateIPListSource(listName, source); err != nil {
+			return err
 		}
 	}
+	return nil
+}
 
-	// Validate rules - check for duplicate names
+// validateIPListSource validates a single IP list source
+func validateIPListSource(listName string, source IPListSource) error {
+	if source.File == "" && source.Remote == "" {
+		return fmt.Errorf("IP list source for '%s' must have either file or remote", listName)
+	}
+	if source.File != "" && source.Remote != "" {
+		return fmt.Errorf("IP list source for '%s' cannot have both file and remote", listName)
+	}
+	if source.MaxSize <= 0 {
+		source.MaxSize = 10 // Default to 10MB
+	}
+	return nil
+}
+
+// validateRules validates rule configurations
+func validateRules(cfg *Config) error {
 	ruleNames := make(map[string]bool)
 	for i, rule := range cfg.Rules {
-		if rule.Name == "" {
-			return fmt.Errorf("rule %d: name cannot be empty", i+1)
-		}
-		if ruleNames[rule.Name] {
-			return fmt.Errorf("duplicate rule name: '%s'", rule.Name)
+		if err := validateRule(i+1, &rule, ruleNames); err != nil {
+			return err
 		}
 		ruleNames[rule.Name] = true
-
-		// From and Path are optional - if not provided, rule matches all
-		// This allows for rules that match based on IP conditions only
-		if rule.From == "" {
-			cfg.Rules[i].From = "*"
-		}
-		if rule.Path == "" {
-			cfg.Rules[i].Path = "*"
-		}
-
-		// Validate precedence
-		if rule.Precedence != "" && rule.Precedence != "allow" && rule.Precedence != "deny" {
-			return fmt.Errorf("rule '%s': invalid precedence '%s' (must be 'allow' or 'deny')", rule.Name, rule.Precedence)
-		}
-
-		// Normalize precedence (default to deny)
-		if rule.Precedence == "" {
-			cfg.Rules[i].Precedence = "deny"
-		}
+		cfg.Rules[i] = rule
 	}
-
 	return nil
 }
 
-// SaveConfig saves the dynamic configuration to a file
-func SaveConfig(cfg *Config, path string) error {
-	data, err := yaml.Marshal(cfg)
-	if err != nil {
-		return fmt.Errorf("failed to marshal config: %w", err)
+// validateRule validates a single rule
+func validateRule(index int, rule *Rule, existingNames map[string]bool) error {
+	if rule.Name == "" {
+		return fmt.Errorf("rule %d: name cannot be empty", index)
 	}
-
-	// Create directory if it doesn't exist
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return fmt.Errorf("failed to create directory: %w", err)
+	if existingNames[rule.Name] {
+		return fmt.Errorf("duplicate rule name: '%s'", rule.Name)
 	}
-
-	if err := os.WriteFile(path, data, 0644); err != nil {
-		return fmt.Errorf("failed to write config file: %w", err)
+	if err := validateRuleFields(rule); err != nil {
+		return err
 	}
-
 	return nil
 }
 
-// MatchDomain checks if a domain matches a pattern
-func MatchDomain(pattern, domain string) bool {
-	// Exact match
-	if pattern == domain {
-		return true
+// validateRuleFields validates and normalizes rule fields
+func validateRuleFields(rule *Rule) error {
+	// Normalize From field
+	if rule.From == "" {
+		rule.From = "*"
 	}
 
-	// Wildcard match
-	if strings.HasPrefix(pattern, "*") {
-		suffix := strings.TrimPrefix(pattern, "*")
-		return strings.HasSuffix(domain, suffix)
+	// Normalize Path field
+	if rule.Path == "" {
+		rule.Path = "*"
 	}
 
-	return false
-}
-
-// MatchPath checks if a path matches a pattern
-func MatchPath(pattern, path string) bool {
-	// Exact match
-	if pattern == path {
-		return true
+	// Validate precedence
+	if rule.Precedence != "" && rule.Precedence != "allow" && rule.Precedence != "deny" {
+		return fmt.Errorf("rule '%s': invalid precedence '%s' (must be 'allow' or 'deny')", rule.Name, rule.Precedence)
 	}
 
-	// Wildcard match
-	if strings.HasSuffix(pattern, "/*") {
-		prefix := strings.TrimSuffix(pattern, "/*")
-		return strings.HasPrefix(path, prefix) || path == prefix
+	// Normalize precedence (default to deny)
+	if rule.Precedence == "" {
+		rule.Precedence = "deny"
 	}
 
-	// Wildcard in the middle or beginning
-	if strings.Contains(pattern, "*") {
-		// Simple wildcard matching
-		// For more complex pattern matching, consider using filepath.Match or a library
-		return strings.HasPrefix(path, strings.TrimSuffix(pattern, "*"))
-	}
-
-	return false
+	return nil
 }

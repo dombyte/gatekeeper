@@ -22,7 +22,6 @@ import (
 var checkCmd = &cobra.Command{
 	Use:   "check",
 	Short: "Check if an IP is allowed or denied",
-	Long:  "Check if an IP address is allowed or denied based on the configured rules.",
 	RunE:  checkRunE,
 }
 

@@ -48,15 +48,4 @@ func SetupLogger(cfg static.LogConfig) (*zerolog.Logger, error) {
 	return &logger, nil
 }
 
-// GetLogger returns the current global logger
-func GetLogger() *zerolog.Logger {
-	return &log.Logger
-}
 
-// NewRequestLogger creates a logger for a specific request
-func NewRequestLogger(requestID string) *zerolog.Logger {
-	l := log.Logger.With().
-		Str("request_id", requestID).
-		Logger()
-	return &l
-}

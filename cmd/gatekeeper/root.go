@@ -1,7 +1,6 @@
 package main
 
 import (
-
 	"fmt"
 	"os"
 
@@ -11,21 +10,37 @@ import (
 	"github.com/spf13/viper"
 )
 
+// Build info variables set at compile time via ldflags
 var (
-	cfgFile string
+	Version   string = "dev"
+	Commit    string = "unknown"
+	BuildDate string = "unknown"
+	GoVersion string = "unknown"
+
+	cfgFile   string
+	infoFlag  bool
+
 	rootCmd = &cobra.Command{
 		Use:   "gatekeeper",
-		Short: "IPBlock decision API based on bart.lite",
-		Long: `Gatekeeper is a high-performance IP-based access control service.
-It evaluates requests against configurable rules with support for:
-- IP whitelists and blacklists
-- Complex boolean logic (AND, OR, NOT)
-- Rule precedence (deny/allow)
-- Dynamic configuration reload
-- Multiple IP list sources (file, remote)`,
+		Short: "Gatekeeper decision API",
 		SilenceUsage:  true,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			// Skip config init if --info flag is set
+			if infoFlag {
+				return nil
+			}
 			return initConfig()
+		},
+		Run: func(cmd *cobra.Command, args []string) {
+			if infoFlag {
+				printBuildInfo()
+				os.Exit(0)
+			}
+			// If no args and no subcommand, show help
+			if len(args) == 0 {
+				cmd.Help()
+				os.Exit(0)
+			}
 		},
 	}
 )
@@ -34,8 +49,17 @@ func Execute() error {
 	return rootCmd.Execute()
 }
 
+func printBuildInfo() {
+	fmt.Printf("gatekeeper build information:\n")
+	fmt.Printf("  Version:    %s\n", Version)
+	fmt.Printf("  Commit:     %s\n", Commit)
+	fmt.Printf("  BuildDate:  %s\n", BuildDate)
+	fmt.Printf("  GoVersion:  %s\n", GoVersion)
+}
+
 func init() {
-	cobra.OnInitialize(initLogger)
+	// Disable the default help command since --help works with any command
+	rootCmd.SetHelpCommand(&cobra.Command{Hidden: true})
 
 	rootCmd.PersistentFlags().StringVarP(&cfgFile, "config", "c", "", "Path to static config file (default: config.yaml or configs/config.yaml)")
 	_ = viper.BindPFlag("config", rootCmd.PersistentFlags().Lookup("config"))
@@ -46,8 +70,12 @@ func init() {
 	rootCmd.PersistentFlags().Int("port", 0, "Server port (overrides config)")
 	_ = viper.BindPFlag("port", rootCmd.PersistentFlags().Lookup("port"))
 
+	rootCmd.Flags().BoolVar(&infoFlag, "info", false, "Show build information")
+
 	viper.SetEnvPrefix("GATEKEEPER")
 	viper.AutomaticEnv()
+
+	cobra.OnInitialize(initLogger)
 }
 
 func initConfig() error {
@@ -79,7 +107,6 @@ func initLogger() {
 	level, err := zerolog.ParseLevel(logLevel)
 	if err != nil {
 		level = zerolog.InfoLevel
-		log.Warn().Str("level", logLevel).Msg("invalid log level, defaulting to INFO")
 	}
 
 	// Configure zerolog
@@ -91,7 +118,6 @@ func initLogger() {
 	if logFilePath != "" {
 		file, err := os.Create(logFilePath)
 		if err != nil {
-			log.Error().Err(err).Str("path", logFilePath).Msg("failed to create log file")
 			return
 		}
 		defer file.Close()
@@ -99,6 +125,4 @@ func initLogger() {
 	} else {
 		log.Logger = zerolog.New(os.Stdout).Level(level).With().Timestamp().Logger()
 	}
-
-	log.Info().Str("level", level.String()).Msg("logger initialized")
 }

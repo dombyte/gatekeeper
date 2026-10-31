@@ -29,35 +29,6 @@ type Rule struct {
 	Specificity int
 }
 
-// ParseRule parses a rule from the dynamic config
-func ParseRule(rule *Rule) (*Rule, error) {
-	if rule == nil {
-		return nil, fmt.Errorf("rule is nil")
-	}
-
-	// Calculate specificity
-	rule.Specificity = calculateSpecificity(rule.From, rule.Path)
-
-	// Parse allow condition
-	if rule.Allow != nil {
-		// Already parsed
-	} else {
-		// Would be parsed from raw config
-	}
-
-	// Parse deny condition
-	if rule.Deny != nil {
-		// Already parsed
-	}
-
-	// Normalize precedence
-	if rule.Precedence == "" {
-		rule.Precedence = "deny"
-	}
-
-	return rule, nil
-}
-
 // Match checks if the rule matches the given host and path
 func (r *Rule) Match(host, path string) bool {
 	// Match domain
@@ -232,18 +203,4 @@ func (rl RuleList) Match(host, path string) []*Rule {
 	return matched
 }
 
-// MostSpecific returns the most specific matching rule
-// More efficient: finds the most specific in a single pass
-func (rl RuleList) MostSpecific(host, path string) *Rule {
-	var mostSpecific *Rule
-	
-	for _, rule := range rl {
-		if rule.Match(host, path) {
-			if mostSpecific == nil || rule.Specificity > mostSpecific.Specificity {
-				mostSpecific = rule
-			}
-		}
-	}
 
-	return mostSpecific
-}
