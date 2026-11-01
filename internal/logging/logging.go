@@ -2,11 +2,11 @@ package logging
 
 import (
 
-	"fmt"
 	"io"
 	"os"
 	"strings"
 
+	"github.com/DeRuina/timberjack"
 	"github.com/dombyte/gatekeeper/internal/config/static"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
@@ -28,15 +28,29 @@ func SetupLogger(cfg static.LogConfig) (*zerolog.Logger, error) {
 	// Determine output
 	var output io.Writer = os.Stdout
 	if cfg.FilePath != "" {
-		file, err := os.Create(cfg.FilePath)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create log file: %w", err)
+		// Configure timberjack for log rotation
+		timberjackLogger := &timberjack.Logger{
+			Filename:   cfg.FilePath,
+			MaxSize:    cfg.MaxSize,    // megabytes
+			MaxAge:     cfg.MaxAge,     // days
+			MaxBackups: cfg.MaxBackups, // number of files
+			Compress:   cfg.Compress,   // gzip compression (uses legacy field)
+			LocalTime:  false,          // use UTC
 		}
-		output = file
+		output = timberjackLogger
+	}
+
+	// Wrap output in console writer if console format is requested
+	var finalOutput io.Writer = output
+	if strings.ToLower(cfg.Format) == "console" {
+		finalOutput = zerolog.ConsoleWriter{
+			Out:        output,
+			TimeFormat: zerolog.TimeFormatUnix,
+		}
 	}
 
 	// Create logger
-	logger := zerolog.New(output).
+	logger := zerolog.New(finalOutput).
 		Level(level).
 		With().
 		Timestamp().

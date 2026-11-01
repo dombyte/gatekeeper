@@ -7,10 +7,10 @@ timeout: 30
 
 # Logging configuration (zerolog)
 log:
-  filePath: ""      # Optional: write to file instead of stdout
+  filePath: "log.json"      # Optional: write to file instead of stdout
   format: json      # json or console
   level: DEBUG       # DEBUG, INFO, WARN, ERROR, FATAL
-  maxSize: 100      # Maximum size in megabytes before rotation
+  maxSize: 100     # Maximum size in megabytes before rotation
   maxAge: 0         # Maximum days to retain old log files (0 = no age-based removal)
   maxBackups: 0     # Maximum old log files to retain (0 = retain all)
   compress: true   # Compress rotated log files with gzip

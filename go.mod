@@ -3,6 +3,7 @@ module github.com/dombyte/gatekeeper
 go 1.26.8
 
 require (
+	github.com/DeRuina/timberjack v1.4.7
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/gaissmai/bart v0.29.0
 	github.com/go-chi/chi/v5 v5.3.2
@@ -15,6 +16,7 @@ require (
 require (
 	github.com/go-viper/mapstructure/v2 v2.4.0 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
+	github.com/klauspost/compress v1.18.7 // indirect
 	github.com/mattn/go-colorable v0.1.14 // indirect
 	github.com/mattn/go-isatty v0.0.20 // indirect
 	github.com/pelletier/go-toml/v2 v2.2.4 // indirect
