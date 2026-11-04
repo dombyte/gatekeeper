@@ -1,7 +1,6 @@
 package handler
 
 import (
-
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,8 +9,8 @@ import (
 	"strings"
 
 	"github.com/dombyte/gatekeeper/internal/config/static"
+	"github.com/dombyte/gatekeeper/internal/middleware"
 	"github.com/dombyte/gatekeeper/internal/models"
-	"github.com/rs/zerolog/log"
 )
 
 // VerifyHandler handles GET /verify requests
@@ -71,14 +70,13 @@ func VerifyHandler(decisionSvc DecisionService, cfg *static.Config) http.Handler
 			return
 		}
 
-		// Log the evaluation time in nanoseconds
-		log.Info().
-			Str("ip", ip.String()).
-			Str("host", host).
-			Str("path", path).
-			Bool("allowed", dec.Allowed).
-			Int64("evaluation_time_ns", dec.EvaluationTimeNS).
-			Msg("decision")
+		// Add IP to decision for logging
+		dec.IP = ip
+
+		// Store decision in response writer for centralized logging
+		if dl, ok := w.(middleware.DecisionLogger); ok {
+			dl.SetDecision(dec)
+		}
 
 		// Set status code and response based on decision
 		if dec.Allowed {

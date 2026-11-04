@@ -1,6 +1,7 @@
 package dynamic
 
 import (
+	"sync"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -13,6 +14,12 @@ type Watcher struct {
 	callback  func(*Config) error
 	watcher   *fsnotify.Watcher
 	lastCheck time.Time
+	// processing tracks if the file is currently being processed to avoid duplicate events
+	processing bool
+	// mu protects the processing flag
+	mu sync.Mutex
+	// lastProcessed tracks when the file was last processed for debouncing
+	lastProcessed time.Time
 }
 
 // NewWatcher creates a new file watcher
@@ -62,13 +69,35 @@ func (w *Watcher) processEvent(event fsnotify.Event) {
 		return
 	}
 
-	// Debounce: wait 100ms to ensure the file write is complete
-	time.Sleep(100 * time.Millisecond)
-
 	// Check if the event is for our file
 	if event.Name != w.path {
 		return
 	}
+
+	// Check if this file is already being processed (deduplication)
+	// Use a debounce window of 1 second
+	w.mu.Lock()
+	if w.processing {
+		w.mu.Unlock()
+		return
+	}
+	if time.Since(w.lastProcessed) < 1*time.Second {
+		w.mu.Unlock()
+		return
+	}
+	w.processing = true
+	w.lastProcessed = time.Now()
+	w.mu.Unlock()
+
+	// Mark as not processing when done
+	defer func() {
+		w.mu.Lock()
+		w.processing = false
+		w.mu.Unlock()
+	}()
+
+	// Debounce: wait 100ms to ensure the file write is complete
+	time.Sleep(100 * time.Millisecond)
 
 	w.reloadAndNotify()
 }

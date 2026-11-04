@@ -58,13 +58,19 @@ type Manager struct {
 	// mu protects writes to matchers
 	mu     sync.Mutex
 	config map[string]dynamic.IPListConfig
+	// fileProcessing tracks which files are currently being processed to avoid duplicate events
+	// map[string]time.Time (file path -> last processed time)
+	fileProcessing map[string]time.Time
+	// fileMu protects the fileProcessing map
+	fileMu sync.Mutex
 }
 
 // NewIPManager creates a new IP Manager
 func NewIPManager(ipListConfig map[string]dynamic.IPListConfig) (*Manager, error) {
 	m := &Manager{
-		matchersAtomic: atomic.Pointer[map[string]*IPMatcher]{},
-		config:         ipListConfig,
+		matchersAtomic:  atomic.Pointer[map[string]*IPMatcher]{},
+		config:          ipListConfig,
+		fileProcessing: make(map[string]time.Time),
 	}
 
 	// Create initial matchers map
@@ -232,6 +238,27 @@ func (m *Manager) processWatcherEvent(event fsnotify.Event, fileToLists map[stri
 	if event.Op&(fsnotify.Write|fsnotify.Create) == 0 {
 		return
 	}
+
+	// Get absolute path for deduplication
+	absPath, err := m.getAbsolutePath(event.Name)
+	if err != nil {
+		return
+	}
+
+	// Check and mark file as being processed atomically (deduplication)
+	// Use a debounce window of 1 second
+	m.fileMu.Lock()
+	if lastProcessed, ok := m.fileProcessing[absPath]; ok {
+		// If processed within the last second, consider it as being processed
+		if time.Since(lastProcessed) < 1*time.Second {
+			m.fileMu.Unlock()
+			log.Debug().Str("file", absPath).Msg("skipping duplicate file change event")
+			return
+		}
+	}
+	// Mark as processing
+	m.fileProcessing[absPath] = time.Now()
+	m.fileMu.Unlock()
 
 	// Debounce: wait 100ms to ensure the file write is complete
 	time.Sleep(100 * time.Millisecond)

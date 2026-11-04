@@ -1,16 +1,17 @@
 package handler
 
 import (
-
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 
 	"github.com/dombyte/gatekeeper/internal/config/static"
-	"github.com/dombyte/gatekeeper/internal/rules"
+	"github.com/dombyte/gatekeeper/internal/middleware"
 	"github.com/dombyte/gatekeeper/internal/models"
+	"github.com/dombyte/gatekeeper/internal/rules"
 )
 
 // CheckRequest is the request body for POST /check
@@ -88,6 +89,16 @@ func CheckHandler(decisionSvc DecisionService, cfg *static.Config) http.HandlerF
 		if err != nil {
 			http.Error(w, fmt.Sprintf("Evaluation error: %v", err), http.StatusInternalServerError)
 			return
+		}
+
+		// Add IP to decision for logging
+		if ipAddr, err := netip.ParseAddr(checkReq.IP); err == nil {
+			dec.IP = ipAddr
+		}
+
+		// Store decision in response writer for centralized logging
+		if dl, ok := w.(middleware.DecisionLogger); ok {
+			dl.SetDecision(dec)
 		}
 
 		// Build response

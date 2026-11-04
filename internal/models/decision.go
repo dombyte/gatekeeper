@@ -1,5 +1,7 @@
 package models
 
+import "net/netip"
+
 // Decision represents the result of evaluating a request
 type Decision struct {
 	// Allowed indicates whether the request is allowed
@@ -12,4 +14,6 @@ type Decision struct {
 	MatchedRules []string
 	// EvaluationTimeNS is the time taken to evaluate in nanoseconds
 	EvaluationTimeNS int64
+	// IP is the client IP address from the request
+	IP netip.Addr
 }

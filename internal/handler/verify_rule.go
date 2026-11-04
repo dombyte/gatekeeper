@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/dombyte/gatekeeper/internal/config/static"
+	"github.com/dombyte/gatekeeper/internal/middleware"
 	"github.com/dombyte/gatekeeper/internal/models"
 	"github.com/go-chi/chi/v5"
 	"github.com/rs/zerolog/log"
@@ -52,8 +53,13 @@ func VerifyRuleHandler(decisionSvc DecisionService, cfg *static.Config) http.Han
 			return
 		}
 
-		// Log the evaluation
-		logEvaluation(dec, ip, host, path, ruleName)
+		// Add IP to decision for logging
+		dec.IP = ip
+
+		// Store decision in response writer for centralized logging
+		if dl, ok := w.(middleware.DecisionLogger); ok {
+			dl.SetDecision(dec)
+		}
 
 		// Set status code and response based on decision
 		writeResponse(w, dec, cfg)
@@ -95,18 +101,6 @@ func extractRequestDetails(r *http.Request, cfg *static.Config) (string, string,
 	}
 
 	return host, path, method
-}
-
-// logEvaluation logs the decision evaluation
-func logEvaluation(dec *models.Decision, ip netip.Addr, host, path, ruleName string) {
-	log.Info().
-		Str("ip", ip.String()).
-		Str("host", host).
-		Str("path", path).
-		Str("rule", ruleName).
-		Bool("allowed", dec.Allowed).
-		Int64("evaluation_time_ns", dec.EvaluationTimeNS).
-		Msg("decision by rule")
 }
 
 // writeResponse writes the appropriate response based on the decision
