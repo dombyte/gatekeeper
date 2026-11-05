@@ -13,6 +13,7 @@ linters:
     - staticcheck
     - unused
     - misspell
+    - unconvert
 
     # Error handling
     - errcheck
@@ -41,24 +42,52 @@ linters:
         path: mocks/
       - linters: [dupl]
         path: _test\.go
-      # - linters: [dupl]
-      #   path: internal/handler/
-      # - linters: [dupl]
-      #   path: internal/services/decision/
+
 
   settings:
-    # Line length linter
+    # Line length linter - hard limit of 100 chars per Global Plan
     lll:
-      line-length: 100  # Hard limit per Global Plan
+      line-length: 100
 
-    # Cyclomatic complexity linter
+    # Cyclomatic complexity linter - warn on complexity >= 8 per Global Plan
     gocyclo:
-      min-complexity: 8  # Warn on complexity >= 8 per Global Plan
+      min-complexity: 8
 
-    # Duplicate code linter
+    # Duplicate code linter - 50% similarity threshold
     dupl:
       threshold: 50
+
+    # Gosec linter - security checks
+    gosec:
+      confidence: high
+
+    # Revive linter - modern replacement for golint
+    # Note: revive uses a different configuration format in v2
+    revive:
+      # Enable default rules
+      severity: warning
+      confidence: 0.8
+      # Custom rules configuration
+      rules:
+        # Documentation: require docs for exported identifiers
+        - name: exported
+          disabled: false
+
+        # Documentation: require package comments
+        - name: package-comments
+          disabled: false
+
+        # Style: max function length
+        - name: function-length
+          disabled: false
+          arguments: [40, 0]
+
+        # Style: max function parameters
+        - name: argument-limit
+          disabled: false
+          arguments: [5]
 
 run:
   timeout: 5m
   allow-parallel-runners: true
+  modules-download-mode: readonly
