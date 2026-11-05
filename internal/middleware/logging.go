@@ -74,23 +74,19 @@ func Logger(cfg *static.Config) func(http.Handler) http.Handler {
 			next.ServeHTTP(wrapped, r)
 
 			duration := time.Since(start)
+			dec := wrapped.decision
 
-			// For INFO level: simple log with ip, allowed, reason
-			// For DEBUG level: full details
-			if isDebug {
-				// Build detailed log event
-				event := log.Debug().
-					Str("method", r.Method).
-					Str("path", r.URL.Path).
-					Str("remote_addr", r.RemoteAddr).
-					Int("status", wrapped.status).
-					Int64("duration_ns", duration.Nanoseconds()).
-					Dur("duration_ms", duration)
-
-				// Add decision information if available
-				if wrapped.decision != nil {
-					dec := wrapped.decision
-					event = event.
+			// Only log denied requests
+			if dec != nil && !dec.Allowed {
+				if isDebug {
+					// Build detailed log event for DEBUG level
+					event := log.Debug().
+						Str("method", r.Method).
+						Str("path", r.URL.Path).
+						Str("remote_addr", r.RemoteAddr).
+						Int("status", wrapped.status).
+						Int64("duration_ns", duration.Nanoseconds()).
+						Dur("duration_ms", duration).
 						Bool("allowed", dec.Allowed).
 						Str("rule", dec.Rule).
 						Str("reason", dec.Reason).
@@ -98,25 +94,14 @@ func Logger(cfg *static.Config) func(http.Handler) http.Handler {
 					if len(dec.MatchedRules) > 0 {
 						event = event.Strs("matched_rules", dec.MatchedRules)
 					}
-				}
-
-				event.Msg("request completed")
-			} else {
-				// Simple log for INFO level: ip, allowed, reason
-				if wrapped.decision != nil && wrapped.decision.Reason != "" {
-					// If we have decision info, use it with IP from decision
+					event.Msg("request denied")
+				} else if dec.Reason != "" {
+					// Simple log for INFO level with decision info
 					log.Info().
-						Str("ip", wrapped.decision.IP.String()).
-						Bool("allowed", wrapped.decision.Allowed).
-						Str("reason", wrapped.decision.Reason).
-						Msg("request")
-				} else {
-					// Fallback to basic info
-					log.Info().
-						Str("ip", r.RemoteAddr).
-						Str("path", r.URL.Path).
-						Int("status", wrapped.status).
-						Msg("request")
+						Str("ip", dec.IP.String()).
+						Bool("allowed", dec.Allowed).
+						Str("reason", dec.Reason).
+						Msg("request denied")
 				}
 			}
 		})
