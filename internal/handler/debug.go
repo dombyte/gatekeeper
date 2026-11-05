@@ -9,7 +9,7 @@ import (
 
 // DebugHandler handles GET /debug requests
 func DebugHandler(cfg *static.Config) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
+	return func(w http.ResponseWriter, _ *http.Request) {
 		// This is a placeholder for debug information
 		// In a real implementation, this would return detailed debug info
 
@@ -24,15 +24,13 @@ func DebugHandler(cfg *static.Config) http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 
-		if err := json.NewEncoder(w).Encode(debugInfo); err != nil {
-			// Log error but response already started
-		}
+		_ = json.NewEncoder(w).Encode(debugInfo)
 	}
 }
 
 // DebugReloadHandler handles GET /debug/reload requests
 func DebugReloadHandler() http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
+	return func(w http.ResponseWriter, _ *http.Request) {
 		// This would trigger a reload of the dynamic configuration
 		// For now, just return a success message
 
@@ -45,15 +43,13 @@ func DebugReloadHandler() http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 
-		if err := json.NewEncoder(w).Encode(response); err != nil {
-			// Log error but response already started
-		}
+		_ = json.NewEncoder(w).Encode(response)
 	}
 }
 
 // DebugConfigHandler handles GET /debug/config requests
 func DebugConfigHandler(decisionSvc DecisionService) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
+	return func(w http.ResponseWriter, _ *http.Request) {
 		// Get rule details
 		rules := decisionSvc.GetRules()
 
@@ -61,14 +57,14 @@ func DebugConfigHandler(decisionSvc DecisionService) http.HandlerFunc {
 		rulesInfo := make([]map[string]interface{}, len(rules))
 		for i, rule := range rules {
 			rulesInfo[i] = map[string]interface{}{
-				"name":       rule.Name,
-				"from":       rule.From,
-				"path":       rule.Path,
-				"method":     rule.Method,
-				"precedence": rule.Precedence,
+				"name":        rule.Name,
+				"from":        rule.From,
+				"path":        rule.Path,
+				"method":      rule.Method,
+				"precedence":  rule.Precedence,
 				"specificity": rule.Specificity,
-				"has_allow":  rule.Allow != nil,
-				"has_deny":   rule.Deny != nil,
+				"has_allow":   rule.Allow != nil,
+				"has_deny":    rule.Deny != nil,
 			}
 		}
 
@@ -86,7 +82,7 @@ func DebugConfigHandler(decisionSvc DecisionService) http.HandlerFunc {
 		response := map[string]interface{}{
 			"rules": map[string]interface{}{
 				"loaded_count": len(rulesInfo),
-				"rules":       rulesInfo,
+				"rules":        rulesInfo,
 			},
 			"ip_lists": map[string]interface{}{
 				"loaded_count": len(ipListsInfo),
@@ -98,8 +94,6 @@ func DebugConfigHandler(decisionSvc DecisionService) http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 
-		if err := json.NewEncoder(w).Encode(response); err != nil {
-			// Log error but response already started
-		}
+		_ = json.NewEncoder(w).Encode(response)
 	}
 }

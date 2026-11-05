@@ -24,15 +24,29 @@ func init() {
 	validateCmd.Flags().StringP("dynamic", "d", "", "Path to dynamic config file")
 }
 
-func validateRunE(cmd *cobra.Command, args []string) error {
+// validateRunE is the main entry point for the validate command.
+// It validates static and dynamic configuration files based on provided flags.
+func validateRunE(cmd *cobra.Command, _ []string) error {
 	// Setup basic logging
 	log.Logger = log.Output(os.Stdout)
 
 	staticPath, _ := cmd.Flags().GetString("static")
 	dynamicPath, _ := cmd.Flags().GetString("dynamic")
 
-	// Validate static config if path provided or if both are empty (use defaults)
-	if staticPath != "" || (staticPath == "" && dynamicPath == "") {
+	// Validate configurations based on provided paths
+	if err := validateConfigs(staticPath, dynamicPath); err != nil {
+		return err
+	}
+
+	fmt.Println("\nAll configuration files are valid")
+	return nil
+}
+
+// validateConfigs validates both static and dynamic configurations based on the provided paths.
+// If no paths are provided, it validates default configurations.
+func validateConfigs(staticPath, dynamicPath string) error {
+	// Validate static config if path provided or if both are empty
+	if shouldValidateStatic(staticPath, dynamicPath) {
 		if err := validateStaticConfig(staticPath); err != nil {
 			return err
 		}
@@ -52,41 +66,80 @@ func validateRunE(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	fmt.Println("\nAll configuration files are valid")
 	return nil
 }
 
-// validateStaticConfig validates static configuration from a given path or defaults
+// shouldValidateStatic determines if static config should be validated.
+func shouldValidateStatic(staticPath, dynamicPath string) bool {
+	return staticPath != "" || (staticPath == "" && dynamicPath == "")
+}
+
+// configValidator defines the interface for loading and validating configuration.
+type configValidator interface {
+	Load(path string) (interface{}, error)
+	Validate(cfg interface{}) error
+	GetSuccessMessage() string
+}
+
+// staticConfigValidator implements configValidator for static configuration.
+type staticConfigValidator struct{}
+
+func (staticConfigValidator) Load(path string) (interface{}, error) {
+	return static.LoadConfigFromFile(path)
+}
+
+func (staticConfigValidator) Validate(cfg interface{}) error {
+	return static.Validate(cfg.(*static.Config))
+}
+
+func (staticConfigValidator) GetSuccessMessage() string {
+	return "Static configuration is valid"
+}
+
+// dynamicConfigValidator implements configValidator for dynamic configuration.
+type dynamicConfigValidator struct{}
+
+func (dynamicConfigValidator) Load(path string) (interface{}, error) {
+	return dynamic.LoadConfig(path)
+}
+
+func (dynamicConfigValidator) Validate(cfg interface{}) error {
+	return dynamic.Validate(cfg.(*dynamic.Config))
+}
+
+func (dynamicConfigValidator) GetSuccessMessage() string {
+	return "Dynamic configuration is valid"
+}
+
+// validateConfigWithValidator validates configuration using a validator interface.
+func validateConfigWithValidator(v configValidator, path string) error {
+	cfg, err := v.Load(path)
+	if err != nil {
+		return err
+	}
+
+	if err := v.Validate(cfg); err != nil {
+		return err
+	}
+
+	fmt.Println(v.GetSuccessMessage())
+	return nil
+}
+
+// validateStaticConfig validates static configuration from a given path or defaults.
+// It loads the configuration, validates it, and prints a success message.
 func validateStaticConfig(path string) error {
-	staticCfg, err := static.LoadConfigFromFile(path)
-	if err != nil {
-		return fmt.Errorf("failed to load static config: %w", err)
-	}
-
-	if err := static.Validate(staticCfg); err != nil {
-		return fmt.Errorf("invalid static config: %w", err)
-	}
-
-	fmt.Println("Static configuration is valid")
-	return nil
+	return validateConfigWithValidator(staticConfigValidator{}, path)
 }
 
-// validateDynamicConfig validates dynamic configuration from a given path
+// validateDynamicConfig validates dynamic configuration from a given path.
+// It loads the configuration, validates it, and prints a success message.
 func validateDynamicConfig(path string) error {
-	dynamicCfg, err := dynamic.LoadConfig(path)
-	if err != nil {
-		return fmt.Errorf("failed to load dynamic config: %w", err)
-	}
-
-	if err := dynamic.Validate(dynamicCfg); err != nil {
-		return fmt.Errorf("invalid dynamic config: %w", err)
-	}
-
-	fmt.Println("Dynamic configuration is valid")
-	return nil
+	return validateConfigWithValidator(dynamicConfigValidator{}, path)
 }
 
-// validateDefaultConfigs validates default configuration files
+// validateDefaultConfigs validates default configuration files.
+// It attempts to load and validate the default static config and any associated dynamic config.
 func validateDefaultConfigs() error {
 	// Try to load default static config
 	staticCfg, err := static.LoadConfig(viper.GetViper())
@@ -97,30 +150,13 @@ func validateDefaultConfigs() error {
 			return fmt.Errorf("invalid static config: %w", err)
 		}
 		fmt.Println("Static configuration is valid")
-	}
-
-	// Try to load default dynamic config
-	staticCfg2, _ := static.LoadConfig(viper.GetViper())
-	if staticCfg2 != nil && staticCfg2.Providers.File.Path != "" {
-		if err := validateDynamicConfigFromStatic(staticCfg2); err != nil {
-			return err
+		// Try to load default dynamic config from static config path
+		if staticCfg.Providers.File.Path != "" {
+			if err := validateDynamicConfig(staticCfg.Providers.File.Path); err != nil {
+				return err
+			}
 		}
 	}
 
-	return nil
-}
-
-// validateDynamicConfigFromStatic loads and validates dynamic config from static config path
-func validateDynamicConfigFromStatic(staticCfg *static.Config) error {
-	dynamicCfg, err := dynamic.LoadConfig(staticCfg.Providers.File.Path)
-	if err != nil {
-		return fmt.Errorf("failed to load dynamic config: %w", err)
-	}
-
-	if err := dynamic.Validate(dynamicCfg); err != nil {
-		return fmt.Errorf("invalid dynamic config: %w", err)
-	}
-
-	fmt.Println("Dynamic configuration is valid")
 	return nil
 }

@@ -5,9 +5,26 @@ import (
 	"testing"
 )
 
+// TestValidateOptionalFromAndPath tests that rules without from/path fields
+// are valid and receive default values of "*".
 func TestValidateOptionalFromAndPath(t *testing.T) {
-	// Test that rules without from/path are valid (they should default to "*")
-	cfg := &Config{
+	// Build test configuration with rules missing from/path fields
+	cfg := buildTestConfigWithOptionalFields()
+
+	// This should not return an error
+	err := Validate(cfg)
+	if err != nil {
+		t.Errorf("Validation should succeed with optional from/path: %v", err)
+	}
+
+	// Verify configuration was properly set up
+	verifyDefaultValuesApplied(t, cfg)
+}
+
+// buildTestConfigWithOptionalFields creates a test config with rules
+// that have optional from/path fields.
+func buildTestConfigWithOptionalFields() *Config {
+	return &Config{
 		IPList: make(map[string]IPListConfig),
 		Rules: []Rule{
 			{
@@ -35,40 +52,33 @@ func TestValidateOptionalFromAndPath(t *testing.T) {
 			},
 		},
 	}
+}
 
-	// This should not return an error
-	err := Validate(cfg)
-	if err != nil {
-		t.Errorf("Validation should succeed with optional from/path: %v", err)
-	}
-
+// verifyDefaultValuesApplied verifies that default values were properly applied
+// to rules with missing optional fields.
+func verifyDefaultValuesApplied(t *testing.T, cfg *Config) {
 	// Verify that defaults were applied
 	if len(cfg.Rules) != 3 {
 		t.Fatalf("Expected 3 rules, got %d", len(cfg.Rules))
 	}
 
 	// Check first rule (no from/path)
-	if cfg.Rules[0].From != "*" {
-		t.Errorf("Expected From to default to '*', got '%s'", cfg.Rules[0].From)
-	}
-	if cfg.Rules[0].Path != "*" {
-		t.Errorf("Expected Path to default to '*', got '%s'", cfg.Rules[0].Path)
-	}
+	verifyRuleDefaults(t, cfg.Rules[0], "*", "*", "rule-without-from-path")
 
 	// Check second rule (from only)
-	if cfg.Rules[1].From != "example.com" {
-		t.Errorf("Expected From to be 'example.com', got '%s'", cfg.Rules[1].From)
-	}
-	if cfg.Rules[1].Path != "*" {
-		t.Errorf("Expected Path to default to '*', got '%s'", cfg.Rules[1].Path)
-	}
+	verifyRuleDefaults(t, cfg.Rules[1], "example.com", "*", "rule-with-from-only")
 
 	// Check third rule (path only)
-	if cfg.Rules[2].From != "*" {
-		t.Errorf("Expected From to default to '*', got '%s'", cfg.Rules[2].From)
+	verifyRuleDefaults(t, cfg.Rules[2], "*", "/api/*", "rule-with-path-only")
+}
+
+// verifyRuleDefaults checks that a rule has the expected From and Path values.
+func verifyRuleDefaults(t *testing.T, rule Rule, expectedFrom, expectedPath, ruleName string) {
+	if rule.From != expectedFrom {
+		t.Errorf("Rule %s: Expected From to be '%s', got '%s'", ruleName, expectedFrom, rule.From)
 	}
-	if cfg.Rules[2].Path != "/api/*" {
-		t.Errorf("Expected Path to be '/api/*', got '%s'", cfg.Rules[2].Path)
+	if rule.Path != expectedPath {
+		t.Errorf("Rule %s: Expected Path to be '%s', got '%s'", ruleName, expectedPath, rule.Path)
 	}
 }
 
@@ -198,7 +208,7 @@ func TestValidateDuplicateIPListNames(t *testing.T) {
 	// Since Go maps don't allow duplicate keys, this test verifies the logic
 	// For true duplicate detection at config loading, we'd need to check YAML parsing
 	// But the validation function itself will catch duplicates if they exist
-	
+
 	// Test with properly structured duplicate via direct map manipulation
 	cfg2 := &Config{
 		IPList: make(map[string]IPListConfig),
@@ -206,16 +216,18 @@ func TestValidateDuplicateIPListNames(t *testing.T) {
 	}
 	// This is the way duplicates would appear if someone built the config programmatically
 	cfg2.IPList["list1"] = []IPListSource{{File: "/path1.txt"}}
-	cfg2.IPList["list1"] = []IPListSource{{File: "/path2.txt"}} // Overwrites, but map won't have duplicates
-	
+	// Overwrites, but map won't have duplicates
+	cfg2.IPList["list1"] = []IPListSource{{File: "/path2.txt"}}
+
 	// The validation can only detect duplicates that exist in the map at validation time
 	// For actual YAML, duplicate map keys are not possible - YAML parsers will use the last one
 	// So we test that the validation logic works when duplicates could theoretically exist
-	
+
 	// Test empty config - should pass
 	err := Validate(cfg2)
 	if err != nil {
-		t.Logf("Note: YAML map keys cannot have duplicates at parse level. Validation logic is correct for programmatic configs.")
+		t.Logf("Note: YAML map keys cannot have duplicates at parse level. " +
+			"Validation logic is correct for programmatic configs.")
 	}
 }
 

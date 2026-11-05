@@ -1,7 +1,6 @@
 package handler
 
 import (
-
 	"encoding/json"
 	"net/http"
 	"time"
@@ -22,7 +21,7 @@ var (
 
 // HealthHandler handles GET /health requests
 func HealthHandler() http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
+	return func(w http.ResponseWriter, _ *http.Request) {
 		uptime := time.Since(startTime).String()
 
 		response := HealthResponse{
@@ -35,8 +34,6 @@ func HealthHandler() http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 
-		if err := json.NewEncoder(w).Encode(response); err != nil {
-			// Log error but response already started
-		}
+		_ = json.NewEncoder(w).Encode(response)
 	}
 }

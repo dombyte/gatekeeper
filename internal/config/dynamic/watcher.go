@@ -1,3 +1,6 @@
+// Package dynamic provides dynamic configuration management for gatekeeper.
+// It handles loading, validation, and hot-reloading of configuration that can change
+// during runtime, including IP lists and access control rules.
 package dynamic
 
 import (
@@ -8,12 +11,13 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
-// Watcher watches a file for changes and triggers a callback on change
+// Watcher watches a file for changes and triggers a callback on change.
+// It uses fsnotify to monitor the configuration file and handles debouncing
+// to avoid duplicate events during rapid file changes.
 type Watcher struct {
-	path      string
-	callback  func(*Config) error
-	watcher   *fsnotify.Watcher
-	lastCheck time.Time
+	path     string
+	callback func(*Config) error
+	watcher  *fsnotify.Watcher
 	// processing tracks if the file is currently being processed to avoid duplicate events
 	processing bool
 	// mu protects the processing flag
@@ -22,7 +26,14 @@ type Watcher struct {
 	lastProcessed time.Time
 }
 
-// NewWatcher creates a new file watcher
+// NewWatcher creates a new file watcher.
+//
+// Parameters:
+//   - path: The path to the file to watch for changes
+//   - callback: The function to call when the file changes, receiving the reloaded config
+//
+// Returns:
+//   - *Watcher: A new watcher instance ready to monitor the file
 func NewWatcher(path string, callback func(*Config) error) *Watcher {
 	return &Watcher{
 		path:     path,
@@ -30,7 +41,12 @@ func NewWatcher(path string, callback func(*Config) error) *Watcher {
 	}
 }
 
-// Watch starts watching the file for changes
+// Watch starts watching the file for changes.
+// It creates the fsnotify watcher, adds the file to monitor, and starts
+// the event processing loop in a goroutine.
+//
+// Returns:
+//   - error: Error if the watcher cannot be created or the file cannot be added
 func (w *Watcher) Watch() error {
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
@@ -62,7 +78,8 @@ func (w *Watcher) Watch() error {
 	}
 }
 
-// processEvent processes a filesystem event
+// processEvent processes a filesystem event.
+// It checks for write/create events, performs deduplication, and triggers reload.
 func (w *Watcher) processEvent(event fsnotify.Event) {
 	// Only handle write and create events
 	if event.Op&(fsnotify.Write|fsnotify.Create) == 0 {
@@ -102,12 +119,14 @@ func (w *Watcher) processEvent(event fsnotify.Event) {
 	w.reloadAndNotify()
 }
 
-// processError processes a watcher error
+// processError processes a watcher error by logging it.
 func (w *Watcher) processError(err error) {
 	log.Error().Err(err).Msg("file watcher error")
 }
 
-// reloadAndNotify reloads the config and calls the callback
+// reloadAndNotify reloads the config and calls the callback.
+// It reloads the configuration from file, validates it, and invokes the callback
+// with the updated configuration.
 func (w *Watcher) reloadAndNotify() {
 	// Reload config
 	cfg, err := LoadConfig(w.path)

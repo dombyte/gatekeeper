@@ -13,8 +13,10 @@ import (
 	"github.com/dombyte/gatekeeper/internal/config/static"
 	"github.com/dombyte/gatekeeper/internal/logging"
 	"github.com/dombyte/gatekeeper/internal/server"
+	"github.com/dombyte/gatekeeper/internal/services"
 	"github.com/dombyte/gatekeeper/internal/services/decision"
 	"github.com/dombyte/gatekeeper/internal/services/ipmanager"
+	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -30,46 +32,93 @@ func init() {
 	rootCmd.AddCommand(serveCmd)
 }
 
-func serveRunE(cmd *cobra.Command, args []string) error {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	// Load and validate static configuration
+// loadAndSetupConfig loads and validates static configuration and sets up logging.
+//
+// Returns:
+//   - *static.Config: The loaded and validated static configuration
+//   - *zerolog.Logger: The configured logger instance
+//   - error: Error if configuration loading or logger setup fails
+func loadAndSetupConfig() (*static.Config, *zerolog.Logger, error) {
 	staticCfg, err := loadAndValidateStaticConfig()
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 
-	// Setup logging
 	logger, err := logging.SetupLogger(staticCfg.Log)
 	if err != nil {
-		return fmt.Errorf("failed to setup logger: %w", err)
+		return nil, nil, fmt.Errorf("failed to setup logger: %w", err)
 	}
+
 	log.Logger = *logger
+	return staticCfg, logger, nil
+}
 
-	log.Info().Msg("starting gatekeeper server")
-
-	// Load and validate dynamic configuration
+// loadAndInitializeServices loads dynamic configuration and initializes all services.
+//
+// Parameters:
+//   - staticCfg: The static configuration
+//   - logger: The logger instance for component logging
+//
+// Returns:
+//   - *dynamic.Config: The loaded and validated dynamic configuration
+//   - *ipmanager.Manager: The initialized IP manager
+//   - *decision.Service: The initialized decision service
+//   - *server.Server: The initialized HTTP server
+//   - error: Error if any step fails
+func loadAndInitializeServices(
+	staticCfg *static.Config,
+	logger zerolog.Logger,
+) (*dynamic.Config, *ipmanager.Manager, *decision.Service, *server.Server, error) {
 	dynamicCfg, err := loadAndValidateDynamicConfig(staticCfg)
 	if err != nil {
-		return err
+		return nil, nil, nil, nil, err
 	}
 
-	// Initialize services
-	ipManager, decisionSvc, httpServer, err := initializeServices(staticCfg, dynamicCfg)
+	ipManager, decisionSvc, httpServer, err := services.InitializeAllServices(
+		staticCfg, dynamicCfg, logger)
 	if err != nil {
-		return err
+		return nil, nil, nil, nil, err
 	}
 
-	// Start watching IP list source files for changes
+	return dynamicCfg, ipManager, decisionSvc, httpServer, nil
+}
+
+// startWatchers starts all configured watchers (IP list and dynamic config).
+//
+// Parameters:
+//   - staticCfg: The static configuration
+//   - ipManager: The IP manager to start watching
+//   - decisionSvc: The decision service for config reload
+func startWatchers(
+	staticCfg *static.Config,
+	ipManager *ipmanager.Manager,
+	decisionSvc *decision.Service,
+) {
 	ipManager.StartWatching()
 
-	// Start watching dynamic config if enabled
 	if staticCfg.Providers.File.Watch {
 		startDynamicConfigWatcher(staticCfg, ipManager, decisionSvc)
 	}
+}
 
-	// Start server
+func serveRunE(_ *cobra.Command, _ []string) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	staticCfg, logger, err := loadAndSetupConfig()
+	if err != nil {
+		return err
+	}
+
+	log.Info().Msg("starting gatekeeper server")
+
+	_, ipManager, decisionSvc, httpServer, err := loadAndInitializeServices(staticCfg, *logger)
+	if err != nil {
+		return err
+	}
+
+	startWatchers(staticCfg, ipManager, decisionSvc)
+
 	if err := startHTTPServer(ctx, httpServer, staticCfg); err != nil {
 		return err
 	}
@@ -106,31 +155,12 @@ func loadAndValidateDynamicConfig(staticCfg *static.Config) (*dynamic.Config, er
 	return dynamicCfg, nil
 }
 
-// initializeServices initializes all services (IP manager, decision service, HTTP server)
-func initializeServices(staticCfg *static.Config, dynamicCfg *dynamic.Config) (*ipmanager.Manager, *decision.Service, *server.Server, error) {
-	// Initialize IP List Manager
-	ipManager, err := ipmanager.NewIPManager(dynamicCfg.IPList)
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("failed to initialize IP manager: %w", err)
-	}
-
-	// Initialize Decision Service
-	decisionSvc, err := decision.NewDecisionService(dynamicCfg.Rules, ipManager)
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("failed to initialize decision service: %w", err)
-	}
-
-	// Create HTTP server
-	httpServer, err := server.NewServer(staticCfg, decisionSvc)
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("failed to create HTTP server: %w", err)
-	}
-
-	return ipManager, decisionSvc, httpServer, nil
-}
-
 // startDynamicConfigWatcher starts a goroutine to watch dynamic config for changes
-func startDynamicConfigWatcher(staticCfg *static.Config, ipManager *ipmanager.Manager, decisionSvc *decision.Service) {
+func startDynamicConfigWatcher(
+	staticCfg *static.Config,
+	ipManager *ipmanager.Manager,
+	decisionSvc *decision.Service,
+) {
 	_ = staticCfg
 	_ = ipManager
 	_ = decisionSvc
@@ -157,39 +187,55 @@ func startDynamicConfigWatcher(staticCfg *static.Config, ipManager *ipmanager.Ma
 	}()
 }
 
-// startHTTPServer starts the HTTP server and handles graceful shutdown
-func startHTTPServer(ctx context.Context, httpServer *server.Server, staticCfg *static.Config) error {
+// startHTTPServer starts the HTTP server with graceful shutdown.
+// It stops accepting new connections on signal and waits for existing
+// connections to complete within the timeout period.
+//
+// Parameters:
+//   - ctx: The parent context for cancellation
+//   - httpServer: The HTTP server to start
+//   - staticCfg: The static configuration
+//
+// Returns:
+//   - error: Error if server fails to start
+func startHTTPServer(
+	ctx context.Context,
+	httpServer *server.Server,
+	staticCfg *static.Config,
+) error {
 	// Setup signal handling
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 
-	// Start server in goroutine
-	go startServerInGoroutine(httpServer, staticCfg)
-
-	// Wait for signal
-	<-sigChan
-	log.Info().Msg("shutting down...")
-
-	// Shutdown gracefully
-	shutdownCtx, shutdownCancel := context.WithTimeout(ctx, 10*time.Second)
-	defer shutdownCancel()
-
-	if err := httpServer.Shutdown(shutdownCtx); err != nil {
-		log.Error().Err(err).Msg("server shutdown error")
-	}
-
-	return nil
-}
-
-// startServerInGoroutine starts the HTTP server in a goroutine
-func startServerInGoroutine(httpServer *server.Server, staticCfg *static.Config) {
+	// Get port from config or viper
 	port := staticCfg.Port
 	if p := viper.GetInt("port"); p != 0 {
 		port = p
 	}
 
-	log.Info().Int("port", port).Msg("server listening")
-	if err := httpServer.ListenAndServe(fmt.Sprintf(":%d", port)); err != nil && err != http.ErrServerClosed {
-		log.Error().Err(err).Msg("server error")
+	// Start server in goroutine
+	go func() {
+		addr := fmt.Sprintf(":%d", port)
+		log.Info().Int("port", port).Msg("server listening")
+		if err := httpServer.ListenAndServe(addr); err != nil && err != http.ErrServerClosed {
+			log.Error().Err(err).Msg("server error")
+		}
+	}()
+
+	// Wait for shutdown signal
+	<-sigChan
+	log.Info().Msg("shutdown signal received: stopping new connections")
+
+	// Create shutdown context with timeout
+	gracefulTimeout := 10 * time.Second
+	shutdownCtx, shutdownCancel := context.WithTimeout(ctx, gracefulTimeout)
+	defer shutdownCancel()
+
+	// Perform graceful shutdown
+	log.Info().Msg("waiting for existing connections to complete...")
+	if err := httpServer.Shutdown(shutdownCtx); err != nil {
+		log.Error().Err(err).Msg("server shutdown error")
 	}
+
+	return nil
 }

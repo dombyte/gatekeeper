@@ -7,22 +7,25 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/dombyte/gatekeeper/internal/rules"
 	"github.com/dombyte/gatekeeper/internal/config/static"
 	"github.com/dombyte/gatekeeper/internal/models"
+	"github.com/dombyte/gatekeeper/internal/rules"
 	"github.com/go-chi/chi/v5"
 )
 
 // MockDecisionService implements DecisionService for testing
 type MockDecisionService struct {
 	RuleEvaluations map[string]*models.Decision
-	RuleNames      []string
-	IPListNames    []string
-	IPListSizes    map[string]int
-	MockRules      []*rules.Rule
+	RuleNames       []string
+	IPListNames     []string
+	IPListSizes     map[string]int
+	MockRules       []*rules.Rule
 }
 
-func (m *MockDecisionService) EvaluateRequest(ctx context.Context, req *models.Request) (*models.Decision, error) {
+func (m *MockDecisionService) EvaluateRequest(
+	ctx context.Context,
+	req *models.Request,
+) (*models.Decision, error) {
 	// Default implementation for testing
 	return &models.Decision{
 		Allowed:          true,
@@ -31,7 +34,11 @@ func (m *MockDecisionService) EvaluateRequest(ctx context.Context, req *models.R
 	}, nil
 }
 
-func (m *MockDecisionService) EvaluateRuleByName(ctx context.Context, ruleName string, req *models.Request) (*models.Decision, error) {
+func (m *MockDecisionService) EvaluateRuleByName(
+	ctx context.Context,
+	ruleName string,
+	req *models.Request,
+) (*models.Decision, error) {
 	if dec, ok := m.RuleEvaluations[ruleName]; ok {
 		return dec, nil
 	}

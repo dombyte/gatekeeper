@@ -1,12 +1,12 @@
+// Package main provides the check command for gatekeeper.
+// The check command validates IP addresses against access rules.
 package main
 
 import (
-
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/netip"
-	"os"
 
 	"github.com/dombyte/gatekeeper/internal/config/dynamic"
 	"github.com/dombyte/gatekeeper/internal/config/static"
@@ -14,6 +14,7 @@ import (
 	"github.com/dombyte/gatekeeper/internal/models"
 	"github.com/dombyte/gatekeeper/internal/services/decision"
 	"github.com/dombyte/gatekeeper/internal/services/ipmanager"
+	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -35,80 +36,123 @@ func init() {
 	_ = checkCmd.MarkFlagRequired("ip")
 }
 
-func checkRunE(cmd *cobra.Command, args []string) error {
+// checkRunE validates an IP address against the configured rules and outputs the result.
+func checkRunE(cmd *cobra.Command, _ []string) error {
 	ctx := context.Background()
 
-	// Get flags
-	ipStr, _ := cmd.Flags().GetString("ip")
-	host, _ := cmd.Flags().GetString("host")
-	path, _ := cmd.Flags().GetString("path")
-	configPath, _ := cmd.Flags().GetString("config")
-
-	// Parse IP
-	ip, err := netip.ParseAddr(ipStr)
+	// Get and validate flags
+	ip, err := getAndParseIP(cmd)
 	if err != nil {
-		return fmt.Errorf("invalid IP address: %w", err)
+		return err
 	}
+	host, path, configPath := getRequestParameters(cmd)
 
-	// Load static configuration for logging
-	staticCfg, err := static.LoadConfig(viper.GetViper())
+	// Setup logging configuration
+	logger, err := setupLoggingFromConfig()
 	if err != nil {
-		log.Warn().Err(err).Msg("failed to load static config, using defaults")
-		staticCfg = &static.Config{}
-	}
-
-	// Setup logging
-	logger, err := logging.SetupLogger(staticCfg.Log)
-	if err != nil {
-		return fmt.Errorf("failed to setup logger: %w", err)
+		return err
 	}
 	log.Logger = *logger
 
-	// Load dynamic configuration
-	dynamicCfg, err := dynamic.LoadConfig(configPath)
+	// Load and validate dynamic configuration
+	dynamicCfg, err := loadAndValidateDynamicConfigFromPath(configPath)
 	if err != nil {
-		return fmt.Errorf("failed to load dynamic config: %w", err)
+		return err
 	}
 
-	// Validate dynamic config
-	if err := dynamic.Validate(dynamicCfg); err != nil {
-		return fmt.Errorf("invalid dynamic config: %w", err)
-	}
-
-	// Initialize IP List Manager
-	ipManager, err := ipmanager.NewIPManager(dynamicCfg.IPList)
+	// Initialize services
+	_, decisionSvc, err := initializeServices(dynamicCfg)
 	if err != nil {
-		return fmt.Errorf("failed to initialize IP manager: %w", err)
+		return err
 	}
 
-	// Initialize Decision Service
-	decisionSvc, err := decision.NewDecisionService(dynamicCfg.Rules, ipManager)
-	if err != nil {
-		return fmt.Errorf("failed to initialize decision service: %w", err)
-	}
-
-	// Create request
+	// Create and evaluate request
 	req := &models.Request{
 		IP:   ip,
 		Host: host,
 		Path: path,
 	}
 
-	// Evaluate
 	dec, err := decisionSvc.EvaluateRequest(ctx, req)
 	if err != nil {
 		return fmt.Errorf("failed to evaluate: %w", err)
 	}
 
 	// Output result
+	return outputDecisionResult(ip, host, path, dec)
+}
+
+// getAndParseIP retrieves the IP flag and parses it into a netip.Addr.
+func getAndParseIP(cmd *cobra.Command) (netip.Addr, error) {
+	ipStr, _ := cmd.Flags().GetString("ip")
+	ip, err := netip.ParseAddr(ipStr)
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("invalid IP address: %w", err)
+	}
+	return ip, nil
+}
+
+// getRequestParameters retrieves host, path, and config path flags.
+func getRequestParameters(cmd *cobra.Command) (string, string, string) {
+	host, _ := cmd.Flags().GetString("host")
+	path, _ := cmd.Flags().GetString("path")
+	configPath, _ := cmd.Flags().GetString("config")
+	return host, path, configPath
+}
+
+// setupLoggingFromConfig loads static config and sets up logging.
+func setupLoggingFromConfig() (*zerolog.Logger, error) {
+	staticCfg, err := static.LoadConfig(viper.GetViper())
+	if err != nil {
+		log.Warn().Err(err).Msg("failed to load static config, using defaults")
+		staticCfg = &static.Config{}
+	}
+
+	logger, err := logging.SetupLogger(staticCfg.Log)
+	if err != nil {
+		return nil, fmt.Errorf("failed to setup logger: %w", err)
+	}
+	return logger, nil
+}
+
+// loadAndValidateDynamicConfigFromPath loads and validates the dynamic configuration
+// from a given path.
+func loadAndValidateDynamicConfigFromPath(configPath string) (*dynamic.Config, error) {
+	dynamicCfg, err := dynamic.LoadConfig(configPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load dynamic config: %w", err)
+	}
+
+	if err := dynamic.Validate(dynamicCfg); err != nil {
+		return nil, fmt.Errorf("invalid dynamic config: %w", err)
+	}
+	return dynamicCfg, nil
+}
+
+// initializeServices creates the IP manager and decision service.
+func initializeServices(cfg *dynamic.Config) (*ipmanager.Manager, *decision.Service, error) {
+	ipManager, err := ipmanager.NewIPManager(cfg.IPList)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to initialize IP manager: %w", err)
+	}
+
+	decisionSvc, err := decision.NewDecisionService(cfg.Rules, ipManager)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to initialize decision service: %w", err)
+	}
+	return ipManager, decisionSvc, nil
+}
+
+// outputDecisionResult formats and prints the decision result as JSON.
+func outputDecisionResult(ip netip.Addr, host, path string, dec *models.Decision) error {
 	result := map[string]interface{}{
-		"ip":               ip.String(),
-		"host":             host,
-		"path":             path,
-		"allowed":          dec.Allowed,
-		"reason":           dec.Reason,
-		"rule":             dec.Rule,
-		"matched_rules":    dec.MatchedRules,
+		"ip":                 ip.String(),
+		"host":               host,
+		"path":               path,
+		"allowed":            dec.Allowed,
+		"reason":             dec.Reason,
+		"rule":               dec.Rule,
+		"matched_rules":      dec.MatchedRules,
 		"evaluation_time_ns": dec.EvaluationTimeNS,
 	}
 
@@ -117,6 +161,6 @@ func checkRunE(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to marshal result: %w", err)
 	}
 
-	fmt.Fprintln(os.Stdout, string(jsonBytes))
+	fmt.Println(string(jsonBytes))
 	return nil
 }

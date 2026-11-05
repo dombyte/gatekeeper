@@ -21,10 +21,10 @@ func TestSetupLogger_FileWithRotation(t *testing.T) {
 		FilePath:    logFilePath,
 		Format:      "json",
 		Level:       "DEBUG",
-		MaxSize:     1,    // 1 MB
-		MaxAge:      30,   // 30 days
-		MaxBackups:  3,    // 3 backup files
-		Compress:    true, // compress old files
+		MaxSize:     1,      // 1 MB
+		MaxAge:      30,     // 30 days
+		MaxBackups:  3,      // 3 backup files
+		Compression: "gzip", // compress old files
 	}
 
 	// Setup logger
@@ -49,7 +49,7 @@ func TestSetupLogger_FileWithRotation(t *testing.T) {
 	}
 
 	// Read and verify log content
-	content, err := os.ReadFile(logFilePath)
+	content, err := os.ReadFile(logFilePath) // #nosec G304
 	if err != nil {
 		t.Fatalf("Failed to read log file: %v", err)
 	}
@@ -74,7 +74,7 @@ func TestSetupLogger_Stdout(t *testing.T) {
 		MaxSize:     100,
 		MaxAge:      30,
 		MaxBackups:  5,
-		Compress:    true,
+		Compression: "gzip",
 	}
 
 	// Capture stdout
@@ -103,7 +103,7 @@ func TestSetupLogger_InvalidLevel(t *testing.T) {
 		MaxSize:     100,
 		MaxAge:      30,
 		MaxBackups:  5,
-		Compress:    true,
+		Compression: "gzip",
 	}
 
 	// This should not fail, just default to INFO
@@ -125,39 +125,39 @@ func TestSetupLogger_InvalidLevel(t *testing.T) {
 func TestSetupLogger_AllRotationOptions(t *testing.T) {
 	// Test with various rotation configurations
 	testCases := []struct {
-		name       string
-		maxSize    int
-		maxAge     int
-		maxBackups int
-		compress   bool
+		name        string
+		maxSize     int
+		maxAge      int
+		maxBackups  int
+		compression string
 	}{
 		{
-			name:       "default values",
-			maxSize:    100,
-			maxAge:     0,
-			maxBackups: 0,
-			compress:   true,
+			name:        "default values",
+			maxSize:     100,
+			maxAge:      0,
+			maxBackups:  0,
+			compression: "gzip",
 		},
 		{
-			name:       "small size",
-			maxSize:    1,
-			maxAge:     7,
-			maxBackups: 5,
-			compress:   false,
+			name:        "small size",
+			maxSize:     1,
+			maxAge:      7,
+			maxBackups:  5,
+			compression: "none",
 		},
 		{
-			name:       "no compression",
-			maxSize:    10,
-			maxAge:     30,
-			maxBackups: 10,
-			compress:   false,
+			name:        "no compression",
+			maxSize:     10,
+			maxAge:      30,
+			maxBackups:  10,
+			compression: "none",
 		},
 		{
-			name:       "no rotation",
-			maxSize:    0,
-			maxAge:     0,
-			maxBackups: 0,
-			compress:   false,
+			name:        "no rotation",
+			maxSize:     0,
+			maxAge:      0,
+			maxBackups:  0,
+			compression: "none",
 		},
 	}
 
@@ -172,8 +172,8 @@ func TestSetupLogger_AllRotationOptions(t *testing.T) {
 				Level:       "DEBUG",
 				MaxSize:     tc.maxSize,
 				MaxAge:      tc.maxAge,
-				MaxBackups: tc.maxBackups,
-				Compress:    tc.compress,
+				MaxBackups:  tc.maxBackups,
+				Compression: tc.compression,
 			}
 
 			logger, err := SetupLogger(cfg)
@@ -207,7 +207,7 @@ func TestSetupLogger_WritesToFile(t *testing.T) {
 		MaxSize:     10,
 		MaxAge:      7,
 		MaxBackups:  3,
-		Compress:    true,
+		Compression: "gzip",
 	}
 
 	logger, err := SetupLogger(cfg)
@@ -221,7 +221,7 @@ func TestSetupLogger_WritesToFile(t *testing.T) {
 	}
 
 	// Read file content
-	content, err := os.ReadFile(logFilePath)
+	content, err := os.ReadFile(logFilePath) // #nosec G304
 	if err != nil {
 		t.Fatalf("Failed to read log file: %v", err)
 	}
@@ -246,7 +246,7 @@ func TestSetupLogger_ConsoleFormat(t *testing.T) {
 		MaxSize:     10,
 		MaxAge:      7,
 		MaxBackups:  3,
-		Compress:    false,
+		Compression: "none",
 	}
 
 	logger, err := SetupLogger(cfg)
@@ -257,7 +257,7 @@ func TestSetupLogger_ConsoleFormat(t *testing.T) {
 	logger.Info().Str("test", "value").Msg("console test")
 
 	// Read file content
-	content, err := os.ReadFile(logFilePath)
+	content, err := os.ReadFile(logFilePath) // #nosec G304
 	if err != nil {
 		t.Fatalf("Failed to read log file: %v", err)
 	}
@@ -292,7 +292,7 @@ func TestSetupLogger_JsonFormat(t *testing.T) {
 		MaxSize:     10,
 		MaxAge:      7,
 		MaxBackups:  3,
-		Compress:    false,
+		Compression: "none",
 	}
 
 	logger, err := SetupLogger(cfg)
@@ -303,7 +303,7 @@ func TestSetupLogger_JsonFormat(t *testing.T) {
 	logger.Info().Str("test", "value").Msg("json test")
 
 	// Read file content
-	content, err := os.ReadFile(logFilePath)
+	content, err := os.ReadFile(logFilePath) // #nosec G304
 	if err != nil {
 		t.Fatalf("Failed to read log file: %v", err)
 	}
@@ -314,7 +314,8 @@ func TestSetupLogger_JsonFormat(t *testing.T) {
 	if !strings.Contains(output, `"level"`) {
 		t.Errorf("JSON format should contain 'level' field, got: %s", output)
 	}
-	if !strings.Contains(output, `"message":"json test"`) && !strings.Contains(output, `"message": "json test"`) {
+	if !strings.Contains(output, `"message":"json test"`) &&
+		!strings.Contains(output, `"message": "json test"`) {
 		t.Errorf("JSON format should contain message field, got: %s", output)
 	}
 }

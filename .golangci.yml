@@ -1,0 +1,64 @@
+# Gatekeeper golangci-lint Configuration
+version: "2"
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+
+linters:
+  enable:
+    # Style and best practices
+    - revive
+    - staticcheck
+    - unused
+    - misspell
+
+    # Error handling
+    - errcheck
+
+    # Security
+    - gosec
+
+    # Performance and complexity
+    - ineffassign
+    - gocyclo
+    - dupl
+
+    # Code structure
+    - lll
+
+  exclusions:
+    paths:
+      - test/
+      - mocks/
+      - reff/
+      - vendor/
+    rules:
+      - linters: [revive]
+        path: _test\.go
+      - linters: [revive]
+        path: mocks/
+      - linters: [dupl]
+        path: _test\.go
+      # - linters: [dupl]
+      #   path: internal/handler/
+      # - linters: [dupl]
+      #   path: internal/services/decision/
+
+  settings:
+    # Line length linter
+    lll:
+      line-length: 100  # Hard limit per Global Plan
+
+    # Cyclomatic complexity linter
+    gocyclo:
+      min-complexity: 8  # Warn on complexity >= 8 per Global Plan
+
+    # Duplicate code linter
+    dupl:
+      threshold: 50
+
+run:
+  timeout: 5m
+  allow-parallel-runners: true

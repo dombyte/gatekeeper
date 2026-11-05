@@ -1,3 +1,6 @@
+// Package ipmanager provides IP list management using bart.Lite for efficient IP lookups.
+// It handles loading IP lists from various sources, merging multiple sources per list,
+// and providing thread-safe concurrent access to IP matching functionality.
 package ipmanager
 
 import (
@@ -11,11 +14,41 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/dombyte/gatekeeper/internal/config/dynamic"
 	"github.com/fsnotify/fsnotify"
 	"github.com/gaissmai/bart"
-	"github.com/dombyte/gatekeeper/internal/config/dynamic"
+	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 )
+
+// safeOpen opens a file at the given path after validating it against directory traversal.
+// It converts the path to an absolute path and cleans it to prevent path traversal attacks.
+func safeOpen(path string) (*os.File, error) {
+	if path == "" {
+		return nil, fmt.Errorf("path cannot be empty")
+	}
+
+	// Clean the path to normalize it (removes . and resolves .. where possible)
+	cleaned := filepath.Clean(path)
+
+	// Reject paths that start with .. or contain .. as a path component
+	// This prevents directory traversal attacks
+	if cleaned == ".." || filepath.Base(cleaned) == ".." ||
+		path == ".." || strings.HasPrefix(path, "../") ||
+		strings.Contains(cleaned, "/..") {
+		return nil, fmt.Errorf("path contains directory traversal: %s", path)
+	}
+
+	// Get the absolute path
+	absPath, err := filepath.Abs(cleaned)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get absolute path: %w", err)
+	}
+
+	// Open the file at the validated absolute path
+	// #nosec G304 - path is validated: cleaned, traversal-checked, and converted to absolute
+	return os.Open(absPath)
+}
 
 // IPMatcher provides IP matching using bart.Lite
 type IPMatcher struct {
@@ -63,14 +96,23 @@ type Manager struct {
 	fileProcessing map[string]time.Time
 	// fileMu protects the fileProcessing map
 	fileMu sync.Mutex
+	logger zerolog.Logger
+}
+
+// SetLogger sets the logger for the manager (used by factory)
+func (m *Manager) SetLogger(logger zerolog.Logger) {
+	m.logger = logger
 }
 
 // NewIPManager creates a new IP Manager
-func NewIPManager(ipListConfig map[string]dynamic.IPListConfig) (*Manager, error) {
+func NewIPManager(
+	ipListConfig map[string]dynamic.IPListConfig,
+) (*Manager, error) {
 	m := &Manager{
-		matchersAtomic:  atomic.Pointer[map[string]*IPMatcher]{},
-		config:          ipListConfig,
+		matchersAtomic: atomic.Pointer[map[string]*IPMatcher]{},
+		config:         ipListConfig,
 		fileProcessing: make(map[string]time.Time),
+		logger:         log.Logger, // Default logger
 	}
 
 	// Create initial matchers map
@@ -176,7 +218,7 @@ func (m *Manager) GetSourceFilePaths() ([]string, map[string][]string) {
 				// Get absolute path
 				absPath, err := filepath.Abs(source.File)
 				if err != nil {
-					log.Warn().Err(err).Str("file", source.File).Msg("failed to get absolute path")
+					m.logger.Warn().Err(err).Str("file", source.File).Msg("failed to get absolute path")
 					continue
 				}
 				paths = append(paths, absPath)
@@ -191,24 +233,24 @@ func (m *Manager) GetSourceFilePaths() ([]string, map[string][]string) {
 func (m *Manager) StartWatching() {
 	filePaths, fileToLists := m.GetSourceFilePaths()
 	if len(filePaths) == 0 {
-		log.Debug().Msg("no IP list source files to watch")
+		m.logger.Debug().Msg("no IP list source files to watch")
 		return
 	}
 
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
-		log.Error().Err(err).Msg("failed to create IP list file watcher")
+		m.logger.Error().Err(err).Msg("failed to create IP list file watcher")
 		return
 	}
 
 	// Add all files to watch
 	for _, path := range filePaths {
 		if err := watcher.Add(path); err != nil {
-			log.Warn().Err(err).Str("path", path).Msg("failed to watch IP list file")
+			m.logger.Warn().Err(err).Str("path", path).Msg("failed to watch IP list file")
 		}
 	}
 
-	log.Debug().Int("count", len(filePaths)).Msg("watching IP list source files")
+	m.logger.Debug().Int("count", len(filePaths)).Msg("watching IP list source files")
 
 	go m.watchFiles(watcher, fileToLists)
 }
@@ -252,7 +294,7 @@ func (m *Manager) processWatcherEvent(event fsnotify.Event, fileToLists map[stri
 		// If processed within the last second, consider it as being processed
 		if time.Since(lastProcessed) < 1*time.Second {
 			m.fileMu.Unlock()
-			log.Debug().Str("file", absPath).Msg("skipping duplicate file change event")
+			m.logger.Debug().Str("file", absPath).Msg("skipping duplicate file change event")
 			return
 		}
 	}
@@ -269,11 +311,15 @@ func (m *Manager) processWatcherEvent(event fsnotify.Event, fileToLists map[stri
 
 // processWatcherError processes a watcher error
 func (m *Manager) processWatcherError(err error) {
-	log.Error().Err(err).Msg("IP list file watcher error")
+	m.logger.Error().Err(err).Msg("IP list file watcher error")
 }
 
 // handleFileChangeEvent handles a single file change event
-func (m *Manager) handleFileChangeEvent(event fsnotify.Event, watcher *fsnotify.Watcher, fileToLists map[string][]string) {
+func (m *Manager) handleFileChangeEvent(
+	event fsnotify.Event,
+	watcher *fsnotify.Watcher,
+	fileToLists map[string][]string,
+) {
 	_ = watcher
 
 	absPath, err := m.getAbsolutePath(event.Name)
@@ -283,7 +329,7 @@ func (m *Manager) handleFileChangeEvent(event fsnotify.Event, watcher *fsnotify.
 
 	listNames := fileToLists[absPath]
 	if len(listNames) == 0 {
-		log.Warn().Str("file", absPath).Msg("changed file not associated with any IP list")
+		m.logger.Warn().Str("file", absPath).Msg("changed file not associated with any IP list")
 		return
 	}
 
@@ -294,7 +340,7 @@ func (m *Manager) handleFileChangeEvent(event fsnotify.Event, watcher *fsnotify.
 func (m *Manager) getAbsolutePath(filePath string) (string, error) {
 	absPath, err := filepath.Abs(filePath)
 	if err != nil {
-		log.Warn().Err(err).Str("file", filePath).Msg("failed to get absolute path")
+		m.logger.Warn().Err(err).Str("file", filePath).Msg("failed to get absolute path")
 		return "", err
 	}
 	return absPath, nil
@@ -304,9 +350,10 @@ func (m *Manager) getAbsolutePath(filePath string) (string, error) {
 func (m *Manager) reloadAffectedLists(filePath string, listNames []string) {
 	for _, listName := range listNames {
 		if err := m.ReloadList(listName); err != nil {
-			log.Error().Err(err).Str("list", listName).Str("file", filePath).Msg("failed to reload IP list")
+			m.logger.Error().Err(err).Str("list", listName).Str("file", filePath).
+				Msg("failed to reload IP list")
 		} else {
-			log.Info().Str("file", filePath).Str("list", listName).Msg("IP list file changed, reloaded")
+			m.logger.Info().Str("file", filePath).Str("list", listName).Msg("IP list file changed, reloaded")
 		}
 	}
 }
@@ -370,7 +417,7 @@ func (m *Manager) ReloadFromConfig() error {
 }
 
 // loadIPList loads an IP list from its configuration
-func (m *Manager) loadIPList(name string, cfg dynamic.IPListConfig) (*IPMatcher, error) {
+func (m *Manager) loadIPList(_ string, cfg dynamic.IPListConfig) (*IPMatcher, error) {
 	// Start with an empty list
 	matcher := NewIPMatcher(NewIPLite())
 
@@ -408,11 +455,15 @@ func (m *Manager) loadSource(source dynamic.IPListSource) ([]netip.Prefix, error
 
 // loadFileSource loads entries from a file
 func (m *Manager) loadFileSource(path string) ([]netip.Prefix, error) {
-	file, err := os.Open(path)
+	file, err := safeOpen(path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open file: %w", err)
 	}
-	defer file.Close()
+	defer func() {
+		if err := file.Close(); err != nil {
+			m.logger.Error().Err(err).Str("path", path).Msg("failed to close file")
+		}
+	}()
 
 	return m.parseFileEntries(file)
 }

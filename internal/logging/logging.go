@@ -1,7 +1,9 @@
+// Package logging provides centralized logging configuration for the gatekeeper.
+// It sets up zerolog with configurable output, format, level, and log rotation.
+// This package ensures consistent logging across all components with proper context.
 package logging
 
 import (
-
 	"io"
 	"os"
 	"strings"
@@ -12,7 +14,16 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
-// SetupLogger sets up the logger based on the provided log configuration
+// SetupLogger sets up the logger based on the provided log configuration.
+// It configures log level, output destination (stdout or file), and format (JSON or console).
+// If a file path is provided, it sets up log rotation with the specified parameters.
+//
+// Parameters:
+//   - cfg: The log configuration containing level, format, and file settings
+//
+// Returns:
+//   - *zerolog.Logger: The configured logger instance
+//   - error: Error if logger setup fails
 func SetupLogger(cfg static.LogConfig) (*zerolog.Logger, error) {
 	// Get log level
 	level, err := zerolog.ParseLevel(strings.ToUpper(cfg.Level))
@@ -30,18 +41,18 @@ func SetupLogger(cfg static.LogConfig) (*zerolog.Logger, error) {
 	if cfg.FilePath != "" {
 		// Configure timberjack for log rotation
 		timberjackLogger := &timberjack.Logger{
-			Filename:   cfg.FilePath,
-			MaxSize:    cfg.MaxSize,    // megabytes
-			MaxAge:     cfg.MaxAge,     // days
-			MaxBackups: cfg.MaxBackups, // number of files
-			Compress:   cfg.Compress,   // gzip compression (uses legacy field)
-			LocalTime:  false,          // use UTC
+			Filename:    cfg.FilePath,
+			MaxSize:     cfg.MaxSize,     // megabytes
+			MaxAge:      cfg.MaxAge,      // days
+			MaxBackups:  cfg.MaxBackups,  // number of files
+			Compression: cfg.Compression, // compression algorithm: "none", "gzip", "zstd"
+			LocalTime:   false,           // use UTC
 		}
 		output = timberjackLogger
 	}
 
 	// Wrap output in console writer if console format is requested
-	var finalOutput io.Writer = output
+	finalOutput := output
 	if strings.ToLower(cfg.Format) == "console" {
 		finalOutput = zerolog.ConsoleWriter{
 			Out:        output,
@@ -61,5 +72,3 @@ func SetupLogger(cfg static.LogConfig) (*zerolog.Logger, error) {
 
 	return &logger, nil
 }
-
-

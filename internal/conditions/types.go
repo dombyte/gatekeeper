@@ -1,3 +1,6 @@
+// Package conditions provides boolean condition parsing and evaluation for access control rules.
+// It includes condition AST node types, parsing from YAML, and evaluation logic.
+// This package enables complex boolean logic with AND, OR, NOT operators and IP list checks.
 package conditions
 
 // ConditionType represents the type of a condition node
@@ -14,7 +17,8 @@ const (
 	ConditionTypeIPList ConditionType = "ip_list"
 )
 
-// Condition represents a boolean condition for allow/deny
+// Condition represents a boolean condition for allow/deny rule evaluation.
+// It forms an Abstract Syntax Tree (AST) for complex boolean expressions.
 type Condition struct {
 	// Type is the type of condition (and, or, not, ip_list)
 	Type ConditionType
@@ -26,7 +30,8 @@ type Condition struct {
 	IPList string
 }
 
-// ConditionTree represents the parsed condition tree
+// ConditionTree represents the parsed condition tree with a root condition.
+// It provides a structured way to evaluate complex boolean expressions.
 type ConditionTree struct {
 	Root Condition
 }

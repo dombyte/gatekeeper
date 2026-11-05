@@ -1,6 +1,11 @@
+// Package dynamic provides dynamic configuration management for gatekeeper.
+// It handles loading, validation, and hot-reloading of configuration that can change
+// during runtime, including IP lists and access control rules.
+// Dynamic configuration is loaded from YAML files and can be watched for changes.
 package dynamic
 
-// Config represents the dynamic configuration that can be changed during runtime
+// Config represents the dynamic configuration that can be changed during runtime.
+// It contains IP lists and access control rules that define the gatekeeper's behavior.
 type Config struct {
 	// IPList contains named IP lists
 	IPList map[string]IPListConfig `mapstructure:"ip_list" yaml:"ip_list"`
@@ -47,7 +52,11 @@ type Rule struct {
 	Deny interface{} `mapstructure:"deny" yaml:"deny"`
 }
 
-// DefaultConfig returns a Config with default values
+// DefaultConfig returns a Config with default values.
+// This provides a safe starting point for configuration that can be modified as needed.
+//
+// Returns:
+//   - *Config: A new Config with initialized empty maps and slices
 func DefaultConfig() *Config {
 	return &Config{
 		IPList: make(map[string]IPListConfig),
