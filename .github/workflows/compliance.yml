@@ -3,9 +3,9 @@ name: Checks
 
 on:
   push:
-    branches: [main, master]
+    branches: [main]
   pull_request:
-    branches: [main, master]
+    types: [opened, edited, synchronize, ready_for_review, reopened]
 
 permissions:
   contents: read
@@ -64,30 +64,30 @@ jobs:
       - name: Check function lengths
         run: |
           echo "Checking for functions exceeding 40 lines..."
-          FAILED=0
-          for file in $(find . -name "*.go" -not -path "./test/*" -not -path "./mocks/*" -not -path "./.git/*" -not -path "./vendor/*" -not -name "*_test.go"); do
-            awk -v file="$file" '
-              /^func / {
-                if (in_func && lines > 40) {
-                  print file ": line " start_line ": function is " lines " lines (> 40)"
-                  FAILED=1
-                }
-                in_func=1
-                start_line=NR
-                lines=1
-                next
+          LONG_FUNCS=$(awk '
+            FNR == 1 {
+              in_func=0
+              lines=0
+            }
+            /^func / {
+              if (in_func && lines > 40) {
+                print FILENAME ": line " start_line ": function is " lines " lines (> 40)"
               }
-              in_func { lines++ }
-              END {
-                if (in_func && lines > 40) {
-                  print file ": line " start_line ": function is " lines " lines (> 40)"
-                  FAILED=1
-                }
+              in_func=1
+              start_line=FNR
+              lines=1
+              next
+            }
+            in_func { lines++ }
+            END {
+              if (in_func && lines > 40) {
+                print FILENAME ": line " start_line ": function is " lines " lines (> 40)"
               }
-            ' "$file" || true
-          done
+            }
+          ' $(find . -name "*.go" -not -path "./test/*" -not -path "./mocks/*" -not -path "./.git/*" -not -path "./vendor/*" -not -name "*_test.go") 2>/dev/null || true)
 
-          if [ $FAILED -ne 0 ]; then
+          if [ -n "$LONG_FUNCS" ]; then
+            echo "$LONG_FUNCS"
             echo "::error::Functions exceed 40 line limit"
             exit 1
           fi

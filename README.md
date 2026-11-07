@@ -104,6 +104,11 @@ make build
 curl -X POST http://localhost:8080/check \
   -H "Content-Type: application/json" \
   -d '{"ip": "192.168.1.1", "host": "example.com", "path": "/api/test"}'
+
+curl -i -X GET "http://localhost:8080/verify" \
+              -H "X-Forwarded-For: 192.168.1.1"
+  
+./gatekeeper check  -i 192.168.1.1 -H example.com -p /api/test --config configs/dynamic.yaml
 ```
 
 ### Command Line Interface
@@ -601,42 +606,6 @@ gofumpt -w .
 - Object with `not`: Logical NOT, e.g., `{ not: "list1" }`
 - Object with `ip_list`: Direct reference, e.g., `{ ip_list: "list1" }`
 
-## Error Handling
-
-Gatekeeper uses a comprehensive error handling approach with:
-
-1. **Sentinel Errors**: Predefined error values for common error conditions
-2. **Custom Error Types**: Structured errors with component context
-3. **Error Wrapping**: All errors are wrapped with `%w` for full error chains
-4. **Component Context**: All errors include component information for debugging
-
-### Example Error Types
-
-```go
-// Configuration errors
-config.ErrConfigNotFound
-config.ErrInvalidConfig
-
-// Service errors
-services.ErrServiceCreation
-services.ErrInvalidConfiguration
-
-// Decision errors
-decision.ErrNoRulesConfigured
-decision.ErrNoMatchingRule
-
-// IP Manager errors
-ipmanager.ErrIPListNotFound
-ipmanager.ErrInvalidIP
-
-// Handler errors
-handler.ErrInvalidRequest
-handler.ErrMissingIP
-
-// Condition errors
-conditions.ErrInvalidCondition
-conditions.ErrUnknownConditionType
-```
 
 ## Performance
 
@@ -679,75 +648,10 @@ EXPOSE 8080
 CMD ["./gatekeeper", "serve"]
 ```
 
-### Kubernetes
 
-```yaml
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: gatekeeper
-spec:
-  replicas: 3
-  selector:
-    matchLabels:
-      app: gatekeeper
-  template:
-    metadata:
-      labels:
-        app: gatekeeper
-    spec:
-      containers:
-      - name: gatekeeper
-        image: your-registry/gatekeeper:latest
-        ports:
-        - containerPort: 8080
-        volumeMounts:
-        - name: configs
-          mountPath: /app/configs
-        - name: lists
-          mountPath: /app/lists
-        resources:
-          limits:
-            memory: "128Mi"
-            cpu: "500m"
-      volumes:
-      - name: configs
-        configMap:
-          name: gatekeeper-configs
-      - name: lists
-        configMap:
-          name: gatekeeper-lists
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: gatekeeper
-spec:
-  selector:
-    app: gatekeeper
-  ports:
-  - port: 8080
-    targetPort: 8080
-```
 
-## Monitoring
 
-### Prometheus Metrics (Optional)
-
-Gatekeeper can expose Prometheus metrics for monitoring:
-
-```go
-// In server setup
-import "github.com/prometheus/client_golang/prometheus"
-
-// Register metrics
-prometheus.MustRegister(
-    decisionService.Metrics(),
-    ipManager.Metrics(),
-)
-```
-
-### Log-Based Monitoring
+## Logging
 
 Enable DEBUG logging for detailed request information:
 
@@ -757,7 +661,7 @@ log:
   format: json
 ```
 
-Each request will log:
+Each DENY request will log with Loglevel INFO:
 - HTTP method and path
 - Client IP address
 - Decision (allowed/denied)
@@ -853,60 +757,12 @@ log:
 curl http://localhost:8080/health
 ```
 
-### Configuration Dump
+### Configuration Debug
 
 ```bash
 curl http://localhost:8080/debug/config
 ```
 
-## Contributing
-
-### Development Workflow
-
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feat/your-feature`)
-3. Make changes following the project conventions
-4. Run tests and linters
-5. Submit a pull request
-
-### Code Conventions
-
-- Follow Go standard conventions
-- Use single-letter receivers (s, r, h, c, m)
-- Functions should be < 40 lines
-- Cyclomatic complexity should be < 8
-- All public types and functions must have documentation
-- Use interface-based dependency injection
-- Never use global state
-- Always wrap errors with `%w`
-- Include component context in errors
-
-### Pull Request Checklist
-
-- [ ] All tests pass
-- [ ] Linter passes (golangci-lint run)
-- [ ] Security scan passes (gosec ./...)
-- [ ] Static analysis passes (staticcheck ./...)
-- [ ] Code is formatted (gofumpt -w .)
-- [ ] Documentation is updated
-- [ ] No AI signatures in commits
-
 ## License
 
 This project is licensed under the MIT License. See the [LICENSE](LICENSE) file for details.
-
-## Support
-
-- Open an issue in the repository
-- Check the documentation
-- Review the example configurations
-
-## Version History
-
-- v1.0.0 - Initial release
-
----
-
-**Gatekeeper** - Rule-based access control service
-
-Maintained by dom

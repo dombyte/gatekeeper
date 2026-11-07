@@ -71,7 +71,28 @@ fi
 # 6. Check function length
 echo "Checking function lengths..."
 MAX_FUNC_LINES=40
-LONG_FUNCS=$(awk '/^func /{if(in_func && lines>MAX) print FILENAME":"start": "lines" lines"; in_func=1; start=NR; lines=1; next} in_func{lines++} END{if(in_func && lines>MAX) print FILENAME":"start": "lines" lines"}' MAX=$MAX_FUNC_LINES $(find . -name "*.go" -not -name "*_test.go" -not -path "./.git/*" -not -path "./vendor/*") 2>/dev/null || true)
+LONG_FUNCS=$(awk -v MAX="$MAX_FUNC_LINES" '
+FNR == 1 {
+    in_func = 0
+    lines = 0
+}
+/^func / {
+    if (in_func && lines > MAX) {
+        print FILENAME ": line " start ": function is " lines " lines (> " MAX ")"
+    }
+    in_func = 1
+    start = FNR
+    lines = 1
+    next
+}
+in_func {
+    lines++
+}
+END {
+    if (in_func && lines > MAX) {
+        print FILENAME ": line " start ": function is " lines " lines (> " MAX ")"
+    }
+}' $(find . -name "*.go" -not -name "*_test.go" -not -path "./.git/*" -not -path "./vendor/*") 2>/dev/null || true)
 if [ -n "$LONG_FUNCS" ]; then
     echo "Found functions exceeding $MAX_FUNC_LINES lines:"
     echo "$LONG_FUNCS"
@@ -82,7 +103,7 @@ fi
 
 # 7. Check line length
 echo "Checking line lengths..."
-LONG_LINES=$(awk 'length > 100 {print FILENAME":"NR": Line too long ("length" chars)}' $(find . -name "*.go" -not -name "*_test.go" -not -path "./.git/*" -not -path "./vendor/*") 2>/dev/null || true)
+LONG_LINES=$(awk 'length > 100 {print FILENAME":"FNR": Line too long ("length" chars)}' $(find . -name "*.go" -not -name "*_test.go" -not -path "./.git/*" -not -path "./vendor/*") 2>/dev/null || true)
 if [ -n "$LONG_LINES" ]; then
     echo "Found lines exceeding 100 characters:"
     echo "$LONG_LINES"
@@ -91,6 +112,7 @@ else
     print_result 0 "line length check"
 fi
 
+
 # 8. Run tests
 echo "Running tests..."
 if go test ./... 2>/dev/null; then
@@ -98,6 +120,8 @@ if go test ./... 2>/dev/null; then
 else
     print_result 1 "tests"
 fi
+
+
 
 # 9. Build check
 echo "Building..."

@@ -24,3 +24,7 @@ all: build
 .PHONY: run
 run: build
 	./$(BINARY_NAME) serve -c configs/config.yaml
+
+.PHONY: check
+check:
+	./scripts/pre-commit.sh

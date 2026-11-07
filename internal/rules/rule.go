@@ -227,6 +227,28 @@ func ParseRuleFromConfig(cfg struct {
 	Deny       interface{}
 },
 ) (*Rule, error) {
+	rule, err := parseRuleFields(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := normalizeRulePrecedence(rule); err != nil {
+		return nil, err
+	}
+
+	return rule, nil
+}
+
+// parseRuleFields parses the basic rule fields including conditions.
+func parseRuleFields(cfg struct {
+	Name       string
+	From       string
+	Path       string
+	Method     string
+	Precedence string
+	Allow      interface{}
+	Deny       interface{}
+}) (*Rule, error) {
 	rule := &Rule{
 		Name:       cfg.Name,
 		From:       cfg.From,
@@ -235,33 +257,48 @@ func ParseRuleFromConfig(cfg struct {
 		Precedence: cfg.Precedence,
 	}
 
-	// Parse allow condition
-	if cfg.Allow != nil {
-		allowCond, err := conditions.Parse(cfg.Allow)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse allow condition: %w", err)
-		}
-		rule.Allow = allowCond
+	if err := parseAllowCondition(cfg.Allow, rule); err != nil {
+		return nil, err
 	}
 
-	// Parse deny condition
-	if cfg.Deny != nil {
-		denyCond, err := conditions.Parse(cfg.Deny)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse deny condition: %w", err)
-		}
-		rule.Deny = denyCond
+	if err := parseDenyCondition(cfg.Deny, rule); err != nil {
+		return nil, err
 	}
 
-	// Calculate specificity
 	rule.Specificity = calculateSpecificity(cfg.From, cfg.Path)
+	return rule, nil
+}
 
-	// Normalize precedence
+// parseAllowCondition parses the allow condition and sets it on the rule.
+func parseAllowCondition(allow interface{}, rule *Rule) error {
+	if allow != nil {
+		cond, err := conditions.Parse(allow)
+		if err != nil {
+			return fmt.Errorf("failed to parse allow condition: %w", err)
+		}
+		rule.Allow = cond
+	}
+	return nil
+}
+
+// parseDenyCondition parses the deny condition and sets it on the rule.
+func parseDenyCondition(deny interface{}, rule *Rule) error {
+	if deny != nil {
+		cond, err := conditions.Parse(deny)
+		if err != nil {
+			return fmt.Errorf("failed to parse deny condition: %w", err)
+		}
+		rule.Deny = cond
+	}
+	return nil
+}
+
+// normalizeRulePrecedence sets default precedence if not specified.
+func normalizeRulePrecedence(rule *Rule) error {
 	if rule.Precedence == "" {
 		rule.Precedence = "deny"
 	}
-
-	return rule, nil
+	return nil
 }
 
 // RuleList is a slice of rules with helper methods for bulk operations.

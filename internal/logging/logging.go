@@ -25,50 +25,70 @@ import (
 //   - *zerolog.Logger: The configured logger instance
 //   - error: Error if logger setup fails
 func SetupLogger(cfg static.LogConfig) (*zerolog.Logger, error) {
-	// Get log level
+	level := parseLogLevel(cfg)
+	configureZerolog()
+
+	output := determineOutput(cfg)
+	finalOutput := wrapOutputIfConsole(cfg, output)
+
+	logger := createLogger(finalOutput, level)
+	log.Logger = logger
+
+	return &logger, nil
+}
+
+// parseLogLevel parses the log level from configuration.
+func parseLogLevel(cfg static.LogConfig) zerolog.Level {
 	level, err := zerolog.ParseLevel(strings.ToUpper(cfg.Level))
 	if err != nil {
-		level = zerolog.InfoLevel
 		log.Warn().Str("level", cfg.Level).Msg("invalid log level, defaulting to INFO")
+		return zerolog.InfoLevel
 	}
+	return level
+}
 
-	// Configure zerolog
+// configureZerolog configures global zerolog settings.
+func configureZerolog() {
 	zerolog.TimeFieldFormat = zerolog.TimeFormatUnix
 	zerolog.MessageFieldName = "message"
+}
 
-	// Determine output
-	var output io.Writer = os.Stdout
+// determineOutput determines the output writer based on configuration.
+func determineOutput(cfg static.LogConfig) io.Writer {
 	if cfg.FilePath != "" {
-		// Configure timberjack for log rotation
-		timberjackLogger := &timberjack.Logger{
-			Filename:    cfg.FilePath,
-			MaxSize:     cfg.MaxSize,     // megabytes
-			MaxAge:      cfg.MaxAge,      // days
-			MaxBackups:  cfg.MaxBackups,  // number of files
-			Compression: cfg.Compression, // compression algorithm: "none", "gzip", "zstd"
-			LocalTime:   false,           // use UTC
-		}
-		output = timberjackLogger
+		return createTimberjackLogger(cfg)
 	}
+	return os.Stdout
+}
 
-	// Wrap output in console writer if console format is requested
-	finalOutput := output
+// createTimberjackLogger creates a timberjack logger for log rotation.
+func createTimberjackLogger(cfg static.LogConfig) io.Writer {
+	return &timberjack.Logger{
+		Filename:    cfg.FilePath,
+		MaxSize:     cfg.MaxSize,     // megabytes
+		MaxAge:      cfg.MaxAge,      // days
+		MaxBackups:  cfg.MaxBackups,  // number of files
+		Compression: cfg.Compression, // compression algorithm: "none", "gzip", "zstd"
+		LocalTime:   false,           // use UTC
+	}
+}
+
+// wrapOutputIfConsole wraps the output in console writer if console format is requested.
+func wrapOutputIfConsole(cfg static.LogConfig, output io.Writer) io.Writer {
 	if strings.ToLower(cfg.Format) == "console" {
-		finalOutput = zerolog.ConsoleWriter{
+		return zerolog.ConsoleWriter{
 			Out:        output,
 			TimeFormat: zerolog.TimeFormatUnix,
 		}
 	}
+	return output
+}
 
-	// Create logger
-	logger := zerolog.New(finalOutput).
+// createLogger creates and configures a zerolog logger.
+func createLogger(output io.Writer, level zerolog.Level) zerolog.Logger {
+	return zerolog.New(output).
 		Level(level).
 		With().
 		Timestamp().
 		Logger()
-
-	// Set global logger
-	log.Logger = logger
-
-	return &logger, nil
 }

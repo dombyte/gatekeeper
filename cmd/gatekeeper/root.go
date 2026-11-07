@@ -12,35 +12,6 @@ import (
 	"github.com/spf13/viper"
 )
 
-// safeCreate creates a file at the given path after validating it against directory traversal.
-// It converts the path to an absolute path and cleans it to prevent path traversal attacks.
-func safeCreate(path string) (*os.File, error) {
-	if path == "" {
-		return nil, fmt.Errorf("path cannot be empty")
-	}
-
-	// Clean the path to normalize it (removes . and resolves .. where possible)
-	cleaned := filepath.Clean(path)
-
-	// Reject paths that start with .. or contain .. as a path component
-	// This prevents directory traversal attacks
-	if cleaned == ".." || filepath.Base(cleaned) == ".." ||
-		path == ".." || strings.HasPrefix(path, "../") ||
-		strings.Contains(cleaned, "/..") {
-		return nil, fmt.Errorf("path contains directory traversal: %s", path)
-	}
-
-	// Get the absolute path
-	absPath, err := filepath.Abs(cleaned)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get absolute path: %w", err)
-	}
-
-	// Create the file at the validated absolute path
-	// #nosec G304 - path is validated: cleaned, traversal-checked, and converted to absolute
-	return os.Create(absPath)
-}
-
 // Build info variables set at compile time via ldflags
 var (
 	Version   = "dev"
@@ -62,25 +33,65 @@ var (
 			}
 			return initConfig()
 		},
-		Run: func(cmd *cobra.Command, args []string) {
-			if infoFlag {
-				printBuildInfo()
-				os.Exit(0)
-			}
-			// If no args and no subcommand, show help
-			if len(args) == 0 {
-				if err := cmd.Help(); err != nil {
-					fmt.Fprintf(os.Stderr, "Failed to show help: %v\n", err)
-					os.Exit(1)
-				}
-				os.Exit(0)
-			}
-		},
+		Run: runRootCommand,
 	}
 )
 
 func Execute() error {
 	return rootCmd.Execute()
+}
+
+// safeCreate creates a file at the given path after validating it against directory traversal.
+// It converts the path to an absolute path and cleans it to prevent path traversal attacks.
+func safeCreate(path string) (*os.File, error) {
+	if path == "" {
+		return nil, fmt.Errorf("path cannot be empty")
+	}
+
+	cleaned, err := validateAndCleanPath(path)
+	if err != nil {
+		return nil, err
+	}
+
+	absPath, err := filepath.Abs(cleaned)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get absolute path: %w", err)
+	}
+
+	// #nosec G304 - path is validated: cleaned, traversal-checked, and converted to absolute
+	return os.Create(absPath)
+}
+
+// validateAndCleanPath validates a path against directory traversal and cleans it.
+func validateAndCleanPath(path string) (string, error) {
+	// Clean the path to normalize it (removes . and resolves .. where possible)
+	cleaned := filepath.Clean(path)
+
+	// Reject paths that start with .. or contain .. as a path component
+	// This prevents directory traversal attacks
+	if cleaned == ".." || filepath.Base(cleaned) == ".." ||
+		path == ".." || strings.HasPrefix(path, "../") ||
+		strings.Contains(cleaned, "/..") {
+		return "", fmt.Errorf("path contains directory traversal: %s", path)
+	}
+
+	return cleaned, nil
+}
+
+// runRootCommand is the Run function for the root cobra command.
+func runRootCommand(cmd *cobra.Command, args []string) {
+	if infoFlag {
+		printBuildInfo()
+		os.Exit(0)
+	}
+	// If no args and no subcommand, show help
+	if len(args) == 0 {
+		if err := cmd.Help(); err != nil {
+			fmt.Fprintf(os.Stderr, "Failed to show help: %v\n", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 }
 
 func printBuildInfo() {

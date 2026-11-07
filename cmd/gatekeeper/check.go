@@ -41,18 +41,15 @@ func checkRunE(cmd *cobra.Command, _ []string) error {
 	ctx := context.Background()
 
 	// Get and validate flags
-	ip, err := getAndParseIP(cmd)
+	ip, host, path, configPath, err := getCheckFlags(cmd)
 	if err != nil {
 		return err
 	}
-	host, path, configPath := getRequestParameters(cmd)
 
 	// Setup logging configuration
-	logger, err := setupLoggingFromConfig()
-	if err != nil {
+	if err := setupCheckLogging(); err != nil {
 		return err
 	}
-	log.Logger = *logger
 
 	// Load and validate dynamic configuration
 	dynamicCfg, err := loadAndValidateDynamicConfigFromPath(configPath)
@@ -60,13 +57,42 @@ func checkRunE(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 
-	// Initialize services
+	// Initialize services and evaluate
+	return evaluateAndOutput(ctx, ip, host, path, dynamicCfg)
+}
+
+// getCheckFlags retrieves and validates all CLI flags.
+func getCheckFlags(cmd *cobra.Command) (netip.Addr, string, string, string, error) {
+	ip, err := getAndParseIP(cmd)
+	if err != nil {
+		return netip.Addr{}, "", "", "", err
+	}
+	host, path, configPath := getRequestParameters(cmd)
+	return ip, host, path, configPath, nil
+}
+
+// setupCheckLogging sets up logging configuration for the check command.
+func setupCheckLogging() error {
+	logger, err := setupLoggingFromConfig()
+	if err != nil {
+		return err
+	}
+	log.Logger = *logger
+	return nil
+}
+
+// evaluateAndOutput initializes services, evaluates the request, and outputs the result.
+func evaluateAndOutput(
+	ctx context.Context,
+	ip netip.Addr,
+	host, path string,
+	dynamicCfg *dynamic.Config,
+) error {
 	_, decisionSvc, err := initializeServices(dynamicCfg)
 	if err != nil {
 		return err
 	}
 
-	// Create and evaluate request
 	req := &models.Request{
 		IP:   ip,
 		Host: host,
@@ -78,7 +104,6 @@ func checkRunE(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("failed to evaluate: %w", err)
 	}
 
-	// Output result
 	return outputDecisionResult(ip, host, path, dec)
 }
 

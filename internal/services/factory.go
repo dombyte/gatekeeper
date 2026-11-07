@@ -148,40 +148,66 @@ func InitializeAllServices(
 	dynamicCfg *dynamic.Config,
 	logger zerolog.Logger,
 ) (*ipmanager.Manager, *decision.Service, *server.Server, error) {
-	// Create logger with component context for each service
-	ipManagerLogger := logger.With().Str("component", "ipmanager").Logger()
-	decisionLogger := logger.With().Str("component", "decision_service").Logger()
-	serverLogger := logger.With().Str("component", "http_server").Logger()
+	loggers := createComponentLoggers(logger)
 
-	// Create IP Manager with logger
-	ipManager, err := CreateIPManager(
-		dynamicCfg.IPList,
-		WithIPManagerLogger(ipManagerLogger),
-	)
+	ipManager, err := createIPManagerWithLogger(dynamicCfg.IPList, loggers.ipManagerLogger)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 
-	// Create Decision Service with logger
-	decisionSvc, err := CreateDecisionService(
-		dynamicCfg.Rules,
-		ipManager,
-		WithDecisionServiceLogger(decisionLogger),
-	)
+	decisionSvc, err := createDecisionServiceWithLogger(
+		dynamicCfg.Rules, ipManager, loggers.decisionLogger)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 
-	// Create HTTP Server with logger
-	// decisionSvc is *decision.Service which implements handler.DecisionService interface
-	httpServer, err := CreateServer(
-		staticCfg,
-		decisionSvc,
-		WithServerLogger(serverLogger),
-	)
+	httpServer, err := createServerWithLogger(staticCfg, decisionSvc, loggers.serverLogger)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 
 	return ipManager, decisionSvc, httpServer, nil
+}
+
+// componentLoggers holds the loggers for each component.
+type componentLoggers struct {
+	ipManagerLogger zerolog.Logger
+	decisionLogger  zerolog.Logger
+	serverLogger    zerolog.Logger
+}
+
+// createComponentLoggers creates component-specific loggers.
+func createComponentLoggers(logger zerolog.Logger) componentLoggers {
+	return componentLoggers{
+		ipManagerLogger: logger.With().Str("component", "ipmanager").Logger(),
+		decisionLogger:  logger.With().Str("component", "decision_service").Logger(),
+		serverLogger:    logger.With().Str("component", "http_server").Logger(),
+	}
+}
+
+// createIPManagerWithLogger creates an IP manager with a logger.
+func createIPManagerWithLogger(
+	cfg map[string]dynamic.IPListConfig,
+	logger zerolog.Logger,
+) (*ipmanager.Manager, error) {
+	return CreateIPManager(cfg, WithIPManagerLogger(logger))
+}
+
+// createDecisionServiceWithLogger creates a decision service with a logger.
+func createDecisionServiceWithLogger(
+	ruleConfigs []dynamic.Rule,
+	ipManager conditions.IPListChecker,
+	logger zerolog.Logger,
+) (*decision.Service, error) {
+	// decisionSvc is *decision.Service which implements handler.DecisionService interface
+	return CreateDecisionService(ruleConfigs, ipManager, WithDecisionServiceLogger(logger))
+}
+
+// createServerWithLogger creates an HTTP server with a logger.
+func createServerWithLogger(
+	staticCfg *static.Config,
+	decisionSvc handler.DecisionService,
+	logger zerolog.Logger,
+) (*server.Server, error) {
+	return CreateServer(staticCfg, decisionSvc, WithServerLogger(logger))
 }

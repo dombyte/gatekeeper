@@ -165,26 +165,54 @@ func startDynamicConfigWatcher(
 	_ = ipManager
 	_ = decisionSvc
 
-	go func() {
-		watcher := dynamic.NewWatcher(staticCfg.Providers.File.Path, func(cfg *dynamic.Config) error {
-			log.Info().Msg("dynamic config changed, reloading...")
-			// Reload IP lists
-			if err := ipManager.Reload(cfg.IPList); err != nil {
-				log.Error().Err(err).Msg("failed to reload IP lists")
-				return err
-			}
-			// Reload rules
-			if err := decisionSvc.ReloadRules(cfg.Rules); err != nil {
-				log.Error().Err(err).Msg("failed to reload rules")
-				return err
-			}
-			log.Info().Msg("dynamic config reloaded successfully")
-			return nil
-		})
-		if err := watcher.Watch(); err != nil {
-			log.Error().Err(err).Msg("file watcher error")
-		}
-	}()
+	go runConfigWatcher(staticCfg, ipManager, decisionSvc)
+}
+
+// runConfigWatcher runs the dynamic config watcher in a goroutine.
+func runConfigWatcher(
+	staticCfg *static.Config,
+	ipManager *ipmanager.Manager,
+	decisionSvc *decision.Service,
+) {
+	handler := createConfigReloadHandler(ipManager, decisionSvc)
+	watcher := dynamic.NewWatcher(staticCfg.Providers.File.Path, handler)
+	if err := watcher.Watch(); err != nil {
+		log.Error().Err(err).Msg("file watcher error")
+	}
+}
+
+// createConfigReloadHandler creates the handler function for config reload.
+func createConfigReloadHandler(
+	ipManager *ipmanager.Manager,
+	decisionSvc *decision.Service,
+) func(*dynamic.Config) error {
+	return func(cfg *dynamic.Config) error {
+		return reloadConfigComponents(ipManager, decisionSvc, cfg)
+	}
+}
+
+// reloadConfigComponents reloads IP lists and rules from the new config.
+func reloadConfigComponents(
+	ipManager *ipmanager.Manager,
+	decisionSvc *decision.Service,
+	cfg *dynamic.Config,
+) error {
+	log.Info().Msg("dynamic config changed, reloading...")
+
+	// Reload IP lists
+	if err := ipManager.Reload(cfg.IPList); err != nil {
+		log.Error().Err(err).Msg("failed to reload IP lists")
+		return err
+	}
+
+	// Reload rules
+	if err := decisionSvc.ReloadRules(cfg.Rules); err != nil {
+		log.Error().Err(err).Msg("failed to reload rules")
+		return err
+	}
+
+	log.Info().Msg("dynamic config reloaded successfully")
+	return nil
 }
 
 // startHTTPServer starts the HTTP server with graceful shutdown.
@@ -203,17 +231,27 @@ func startHTTPServer(
 	httpServer *server.Server,
 	staticCfg *static.Config,
 ) error {
-	// Setup signal handling
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+	port := getServerPort(staticCfg)
+	startServerInGoroutine(httpServer, port)
 
-	// Get port from config or viper
+	sigChan := setupSignalHandling()
+	<-sigChan
+	log.Info().Msg("shutdown signal received: stopping new connections")
+
+	return performGracefulShutdown(ctx, httpServer)
+}
+
+// getServerPort returns the port from config or viper flag.
+func getServerPort(staticCfg *static.Config) int {
 	port := staticCfg.Port
 	if p := viper.GetInt("port"); p != 0 {
 		port = p
 	}
+	return port
+}
 
-	// Start server in goroutine
+// startServerInGoroutine starts the HTTP server in a background goroutine.
+func startServerInGoroutine(httpServer *server.Server, port int) {
 	go func() {
 		addr := fmt.Sprintf(":%d", port)
 		log.Info().Int("port", port).Msg("server listening")
@@ -221,21 +259,24 @@ func startHTTPServer(
 			log.Error().Err(err).Msg("server error")
 		}
 	}()
+}
 
-	// Wait for shutdown signal
-	<-sigChan
-	log.Info().Msg("shutdown signal received: stopping new connections")
+// setupSignalHandling creates a signal channel for graceful shutdown.
+func setupSignalHandling() chan os.Signal {
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+	return sigChan
+}
 
-	// Create shutdown context with timeout
+// performGracefulShutdown waits for existing connections to complete.
+func performGracefulShutdown(ctx context.Context, httpServer *server.Server) error {
 	gracefulTimeout := 10 * time.Second
 	shutdownCtx, shutdownCancel := context.WithTimeout(ctx, gracefulTimeout)
 	defer shutdownCancel()
 
-	// Perform graceful shutdown
 	log.Info().Msg("waiting for existing connections to complete...")
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
 		log.Error().Err(err).Msg("server shutdown error")
 	}
-
 	return nil
 }

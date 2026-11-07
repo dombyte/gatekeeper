@@ -66,44 +66,65 @@ func Logger(cfg *static.Config) func(http.Handler) http.Handler {
 	isDebug := cfg.Log.Level == "DEBUG"
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			start := time.Now()
-
-			// Wrap response writer to capture status code and decision
-			wrapped := &responseWriter{ResponseWriter: w, status: 200}
-
-			next.ServeHTTP(wrapped, r)
-
-			duration := time.Since(start)
-			dec := wrapped.decision
-
-			// Only log denied requests
-			if dec != nil && !dec.Allowed {
-				if isDebug {
-					// Build detailed log event for DEBUG level
-					event := log.Debug().
-						Str("method", r.Method).
-						Str("path", r.URL.Path).
-						Str("remote_addr", r.RemoteAddr).
-						Int("status", wrapped.status).
-						Int64("duration_ns", duration.Nanoseconds()).
-						Dur("duration_ms", duration).
-						Bool("allowed", dec.Allowed).
-						Str("rule", dec.Rule).
-						Str("reason", dec.Reason).
-						Int64("evaluation_time_ns", dec.EvaluationTimeNS)
-					if len(dec.MatchedRules) > 0 {
-						event = event.Strs("matched_rules", dec.MatchedRules)
-					}
-					event.Msg("request denied")
-				} else if dec.Reason != "" {
-					// Simple log for INFO level with decision info
-					log.Info().
-						Str("ip", dec.IP.String()).
-						Bool("allowed", dec.Allowed).
-						Str("reason", dec.Reason).
-						Msg("request denied")
-				}
-			}
+			processRequest(next, w, r, isDebug)
 		})
+	}
+}
+
+// processRequest handles the request processing and logging.
+func processRequest(
+	next http.Handler,
+	w http.ResponseWriter,
+	r *http.Request,
+	isDebug bool,
+) {
+	start := time.Now()
+
+	// Wrap response writer to capture status code and decision
+	wrapped := &responseWriter{ResponseWriter: w, status: 200}
+
+	next.ServeHTTP(wrapped, r)
+
+	duration := time.Since(start)
+	dec := wrapped.decision
+
+	// Only log denied requests
+	if dec != nil && !dec.Allowed {
+		logDeniedRequest(wrapped, r, dec, isDebug, duration)
+	}
+}
+
+// logDeniedRequest logs a denied request with appropriate detail level.
+func logDeniedRequest(
+	wrapped *responseWriter,
+	r *http.Request,
+	dec *models.Decision,
+	isDebug bool,
+	duration time.Duration,
+) {
+	if isDebug {
+		// Build detailed log event for DEBUG level
+		event := log.Debug().
+			Str("method", r.Method).
+			Str("path", r.URL.Path).
+			Str("remote_addr", r.RemoteAddr).
+			Int("status", wrapped.status).
+			Int64("duration_ns", duration.Nanoseconds()).
+			Dur("duration_ms", duration).
+			Bool("allowed", dec.Allowed).
+			Str("rule", dec.Rule).
+			Str("reason", dec.Reason).
+			Int64("evaluation_time_ns", dec.EvaluationTimeNS)
+		if len(dec.MatchedRules) > 0 {
+			event = event.Strs("matched_rules", dec.MatchedRules)
+		}
+		event.Msg("request denied")
+	} else if dec.Reason != "" {
+		// Simple log for INFO level with decision info
+		log.Info().
+			Str("ip", dec.IP.String()).
+			Bool("allowed", dec.Allowed).
+			Str("reason", dec.Reason).
+			Msg("request denied")
 	}
 }

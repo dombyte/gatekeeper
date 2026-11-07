@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/netip"
 
 	"github.com/dombyte/gatekeeper/internal/config/static"
 	"github.com/dombyte/gatekeeper/internal/middleware"
@@ -15,42 +16,74 @@ import (
 // It extracts the client IP from headers and evaluates the request against rules.
 func VerifyHandler(decisionSvc DecisionService, cfg *static.Config) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		// Extract and parse client IP
-		ip, err := extractAndParseIP(r, cfg)
-		if err != nil {
-			http.Error(w, "Invalid IP address", http.StatusBadRequest)
+		// Extract request data
+		reqData, ok := extractVerifyRequestData(r, cfg, w)
+		if !ok {
 			return
 		}
 
-		// Extract request details from headers or request
-		host, path, method := extractRequestDetails(r, cfg)
-
-		// Create request model and evaluate
-		req := &models.Request{
-			IP:     ip,
-			Host:   host,
-			Path:   path,
-			Method: method,
-		}
-
-		ctx := context.Background()
-		dec, err := decisionSvc.EvaluateRequest(ctx, req)
-		if err != nil {
-			http.Error(w, fmt.Sprintf("Evaluation error: %v", err), http.StatusInternalServerError)
-			return
-		}
-
-		// Enhance decision with IP for logging
-		dec.IP = ip
-
-		// Store decision for centralized logging
-		if dl, ok := w.(middleware.DecisionLogger); ok {
-			dl.SetDecision(dec)
-		}
-
-		// Write response based on decision
-		writeVerifyResponse(w, cfg, dec)
+		// Evaluate and respond
+		handleVerification(w, decisionSvc, cfg, reqData)
 	}
+}
+
+// verifyRequestData holds the extracted request data.
+type verifyRequestData struct {
+	IP     netip.Addr
+	Host   string
+	Path   string
+	Method string
+}
+
+// extractVerifyRequestData extracts and validates all request data.
+func extractVerifyRequestData(
+	r *http.Request,
+	cfg *static.Config,
+	w http.ResponseWriter,
+) (verifyRequestData, bool) {
+	ip, err := extractAndParseIP(r, cfg)
+	if err != nil {
+		http.Error(w, "Invalid IP address", http.StatusBadRequest)
+		return verifyRequestData{}, false
+	}
+
+	host, path, method := extractRequestDetails(r, cfg)
+	return verifyRequestData{
+		IP:     ip,
+		Host:   host,
+		Path:   path,
+		Method: method,
+	}, true
+}
+
+// handleVerification performs the decision evaluation and writes the response.
+func handleVerification(
+	w http.ResponseWriter,
+	decisionSvc DecisionService,
+	cfg *static.Config,
+	reqData verifyRequestData,
+) {
+	ctx := context.Background()
+	req := &models.Request{
+		IP:     reqData.IP,
+		Host:   reqData.Host,
+		Path:   reqData.Path,
+		Method: reqData.Method,
+	}
+
+	dec, err := decisionSvc.EvaluateRequest(ctx, req)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("Evaluation error: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	dec.IP = reqData.IP
+
+	if dl, ok := w.(middleware.DecisionLogger); ok {
+		dl.SetDecision(dec)
+	}
+
+	writeVerifyResponse(w, cfg, dec)
 }
 
 // writeVerifyResponse writes the HTTP response based on the decision.

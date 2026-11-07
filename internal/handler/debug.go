@@ -50,50 +50,65 @@ func DebugReloadHandler() http.HandlerFunc {
 // DebugConfigHandler handles GET /debug/config requests
 func DebugConfigHandler(decisionSvc DecisionService) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
-		// Get rule details
-		rules := decisionSvc.GetRules()
+		rulesInfo := buildRulesInfo(decisionSvc)
+		ipListsInfo := buildIPListsInfo(decisionSvc)
 
-		// Build rule information
-		rulesInfo := make([]map[string]interface{}, len(rules))
-		for i, rule := range rules {
-			rulesInfo[i] = map[string]interface{}{
-				"name":        rule.Name,
-				"from":        rule.From,
-				"path":        rule.Path,
-				"method":      rule.Method,
-				"precedence":  rule.Precedence,
-				"specificity": rule.Specificity,
-				"has_allow":   rule.Allow != nil,
-				"has_deny":    rule.Deny != nil,
-			}
-		}
-
-		// Get IP list information
-		ipListNames := decisionSvc.GetIPListNames()
-		ipListsInfo := make([]map[string]interface{}, len(ipListNames))
-		for i, listName := range ipListNames {
-			size := decisionSvc.GetIPListSize(listName)
-			ipListsInfo[i] = map[string]interface{}{
-				"name": listName,
-				"size": size,
-			}
-		}
-
-		response := map[string]interface{}{
-			"rules": map[string]interface{}{
-				"loaded_count": len(rulesInfo),
-				"rules":        rulesInfo,
-			},
-			"ip_lists": map[string]interface{}{
-				"loaded_count": len(ipListsInfo),
-				"lists":        ipListsInfo,
-			},
-			"message": "current configuration",
-		}
+		response := buildConfigResponse(rulesInfo, ipListsInfo)
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 
 		_ = json.NewEncoder(w).Encode(response)
+	}
+}
+
+// buildRulesInfo builds the rules information from the decision service.
+func buildRulesInfo(decisionSvc DecisionService) []map[string]interface{} {
+	rules := decisionSvc.GetRules()
+	rulesInfo := make([]map[string]interface{}, len(rules))
+	for i, rule := range rules {
+		rulesInfo[i] = map[string]interface{}{
+			"name":        rule.Name,
+			"from":        rule.From,
+			"path":        rule.Path,
+			"method":      rule.Method,
+			"precedence":  rule.Precedence,
+			"specificity": rule.Specificity,
+			"has_allow":   rule.Allow != nil,
+			"has_deny":    rule.Deny != nil,
+		}
+	}
+	return rulesInfo
+}
+
+// buildIPListsInfo builds the IP list information from the decision service.
+func buildIPListsInfo(decisionSvc DecisionService) []map[string]interface{} {
+	ipListNames := decisionSvc.GetIPListNames()
+	ipListsInfo := make([]map[string]interface{}, len(ipListNames))
+	for i, listName := range ipListNames {
+		size := decisionSvc.GetIPListSize(listName)
+		ipListsInfo[i] = map[string]interface{}{
+			"name": listName,
+			"size": size,
+		}
+	}
+	return ipListsInfo
+}
+
+// buildConfigResponse builds the debug config response.
+func buildConfigResponse(
+	rulesInfo []map[string]interface{},
+	ipListsInfo []map[string]interface{},
+) map[string]interface{} {
+	return map[string]interface{}{
+		"rules": map[string]interface{}{
+			"loaded_count": len(rulesInfo),
+			"rules":        rulesInfo,
+		},
+		"ip_lists": map[string]interface{}{
+			"loaded_count": len(ipListsInfo),
+			"lists":        ipListsInfo,
+		},
+		"message": "current configuration",
 	}
 }
