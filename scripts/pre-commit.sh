@@ -1,6 +1,4 @@
 #!/bin/bash
-# Gatekeeper Pre-commit Hook
-# Run this script before committing to ensure code quality
 
 set -e
 

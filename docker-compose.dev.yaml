@@ -1,0 +1,15 @@
+---
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - 8080:8080
+    volumes:
+      - ./configs/config.yaml:/app/configs/config.yaml:ro
+      - ./configs/dynamic.yaml:/app/configs/dynamic.yaml:ro
+      - ./example/lists:/app/example/lists:ro
+    environment:
+      - TZ=Europe/Berlin
+    command: serve --config configs/config.yaml

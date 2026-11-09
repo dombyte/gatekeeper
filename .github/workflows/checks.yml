@@ -53,7 +53,7 @@ jobs:
           version: latest
           args: --timeout=5m
 
-  # Function length check (< 40 lines) - not covered by golangci-lint
+  # Function length check (< 40 lines)
   function-length:
     name: Function Length Check
     runs-on: ubuntu-latest
@@ -94,7 +94,7 @@ jobs:
           echo "All functions are under 40 lines"
 
 
-  # Custom compliance checks not covered by golangci-lint
+
   custom-compliance:
     name: Custom Compliance Checks
     runs-on: ubuntu-latest

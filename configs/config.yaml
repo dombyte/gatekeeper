@@ -2,12 +2,12 @@
 # This file contains settings that are loaded at startup and immutable during runtime.
 
 # Server settings
-port: 1111
+port: 8080
 timeout: 30
 
-# Logging configuration (zerolog)
+# Logging configuration
 log:
-  filePath: "log.json"      # Optional: write to file instead of stdout
+  # filePath: "log.json"      # Optional: write to file instead of stdout
   format: json      # json or console
   level: INFO       # DEBUG, INFO, WARN, ERROR, FATAL
   maxSize: 10     # Maximum size in megabytes before rotation
