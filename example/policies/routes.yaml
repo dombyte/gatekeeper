@@ -1,0 +1,102 @@
+# Policies and routes.
+#
+# ROUTES
+# Every request selects one route by host, then by path:
+#   1. host: exact name (admin.example.com), then the longest wildcard suffix
+#      (*.example.com: any subdomain, not example.com itself), then "*".
+#      Within the most specific host that has a matching path, the route with the
+#      longest path prefix wins.
+#   2. path: a prefix on segment boundaries; /admin matches /admin and /admin/x,
+#      not /administrator. Default "/" (everything).
+# host and path accept a string or a list. Two routes with the same host and path are
+# an error. A request that matches no route is denied (reason no_route).
+# /verify/<route name> skips the selection and uses the named route.
+#
+# RULES
+# Rules are checked top to bottom; the first rule whose condition matches decides.
+# If no rule matches, the request is denied (reason default_deny). There is no
+# precedence: to let admins in even when they are on the blocklist, put their allow
+# above the blocklist deny.
+#   - allow: <condition>
+#   - deny: <condition>
+#   - use: <policy>          insert the rules of a named policy at this position
+# A rule MAY have a `name` (used in logs and metrics; otherwise its position, #1, #2…).
+#
+# CONDITIONS
+# `always`, or a map of matchers. All keys of a map must match (AND); a list of values
+# matches if any value matches (OR).
+#   all: [conditions]        every condition matches
+#   any: [conditions]        at least one condition matches
+#   not: condition           the condition does not match
+#   list: [names]            client IP is in one of the named lists
+#   cidr: [ranges]           client IP is in one of the ranges
+#   country: [DE, AT]        ISO 3166-1 alpha-2 (needs geoip.country or geoip.city)
+#   region: [DE-BY]          ISO 3166-2 (needs geoip.city)
+#   city: [Munich]           English city name, case-insensitive (needs geoip.city)
+#   asn: [3320]              autonomous system number (needs geoip.asn)
+#   method: [GET, HEAD]      HTTP method
+#   path: [/a, /b]           path prefix on segment boundaries
+#   path_exact: [/login]     exact path
+#   path_regex: ['^/u/\d+$'] RE2 regular expression on the path (slower)
+#   header:                  all listed headers must match
+#     X-Api-Key: present     present | absent | {equals: [..]} | {prefix: [..]} | {regex: ..}
+# An IP without GeoIP data has no country/region/city/asn: those matchers do not match
+# it, so `not: {country: [DE]}` does match it.
+# Paths are normalised before matching: query removed, percent-decoding, "." and ".."
+# resolved, repeated slashes collapsed. Hosts are lowercased, port and trailing dot
+# removed.
+
+policies:
+  baseline:
+    - name: blocklist
+      deny: { list: blocklist }
+    - name: dach-only
+      deny: { not: { country: [DE, AT, CH] } }
+
+  internal:
+    - allow: { list: [admins, office] }
+
+routes:
+  # Admins get in even if they are on the blocklist or abroad. Other paths on
+  # admin.example.com fall back to the next host match: *.example.com (shop).
+  - name: admin
+    host: admin.example.com
+    path: /admin
+    rules:
+      - name: admins
+        allow: { list: admins }
+      # everything else: denied
+
+  # Public site: blocklist and geo-blocking, then everyone.
+  - name: shop
+    host: ["example.com", "*.example.com"]
+    rules:
+      - use: baseline
+      - allow: always
+
+  # API: known clients with a key, read-only for everyone else in DACH.
+  - name: api
+    host: api.example.com
+    rules:
+      - use: baseline
+      - name: clients
+        allow:
+          list: api-clients
+          header:
+            X-Api-Key: { equals: ["${API_KEY}"] }
+      - name: read-only
+        allow: { method: [GET, HEAD], not: { path: [/api/internal] } }
+
+  # Internal tools: office and admins, but never from one network or one city.
+  - name: internal
+    host: "*.internal.example.com"
+    rules:
+      - deny: { any: [{ asn: [64496] }, { city: [Frankfurt] }] }
+      - use: internal
+
+  # Catch-all for every other host. Without it, unknown hosts are denied (no_route).
+  - name: default
+    host: "*"
+    rules:
+      - use: baseline
+      - allow: { region: [DE-BY, DE-BW] }

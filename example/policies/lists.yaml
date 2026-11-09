@@ -1,0 +1,33 @@
+# IP lists: named sets of IP addresses and CIDR ranges.
+#
+# A list has one or more sources; their entries are merged. Text format: one IP or
+# CIDR per line, IPv4 and IPv6; `#` and `;` start a comment; empty lines are ignored.
+# A line that is not an IP or CIDR makes the whole source fail.
+#
+# Failure handling (fail closed):
+# - At startup a list must load completely, or gatekeeper does not start. A remote
+#   source that cannot be fetched uses its cached copy (cache_dir); without one,
+#   startup fails.
+# - At runtime a failed source keeps the list's last good entries; the failure is
+#   logged and counted in gatekeeper_list_source_errors_total.
+# - A remote source that returns no entries counts as failed.
+
+lists:
+  admins:
+    - file: ../lists/admin-ips.txt          # relative to this file
+
+  office:
+    - file: ../lists/internal-whitelist.txt
+
+  api-clients:
+    - file: ../lists/api-clients.txt
+
+  blocklist:
+    - file: ../lists/blacklist.txt
+      max_size: 64MiB                       # default 64MiB, for file and url
+    - url: https://www.spamhaus.org/drop/drop.txt
+      refresh: 6h                          # default 1h, minimum 1m
+      timeout: 30s                          # default 30s
+      max_size: 16MiB
+      headers:                              # optional, e.g. for authenticated feeds
+        Authorization: "Bearer ${BLOCKLIST_TOKEN:-}"

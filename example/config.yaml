@@ -1,0 +1,84 @@
+# Gatekeeper configuration: complete reference with every option.
+#
+# Hot reload: this file and every file under `sources` are watched. On a change the
+# whole configuration is loaded and validated again; only a fully valid configuration
+# is applied, otherwise the running one stays (error logged, reload metric).
+# Sections marked [restart] are read at startup only: a change to them is logged as
+# "restart required" (and gatekeeper_restart_required = 1); everything else is applied
+# at runtime.
+#
+# ${VAR} and ${VAR:-default} in values are replaced from the environment at load time.
+# Durations need a unit (30s, 5m, 6h). Unknown keys are errors.
+
+version: 1
+
+# [restart] Public listener: the forward-auth endpoints for the reverse proxy.
+server:
+  listen: ":8080"
+  read_timeout: 5s
+  write_timeout: 5s
+  idle_timeout: 60s
+
+# [restart] Admin listener: /metrics, /check, /debug/state, /reload, /health.
+# Keep it on loopback or a private network. With a token, every admin endpoint except
+# /health needs "Authorization: Bearer <token>" (Prometheus: `authorization` in the
+# scrape config).
+admin:
+  listen: "127.0.0.1:9090"
+  token: "${GATEKEEPER_ADMIN_TOKEN:-}"
+
+# [restart] except `ip` and `decisions`, which are applied at runtime.
+log:
+  level: info            # debug, info, warn, error
+  format: json           # json or console
+  file: ""               # empty = stdout; a path enables rotation below
+  rotate:
+    max_size_mb: 100     # rotate when the file reaches this size
+    max_age_days: 30     # remove rotated files older than this (0 = keep)
+    max_backups: 10      # keep at most this many rotated files (0 = all)
+    compression: gzip    # none, gzip or zstd
+  ip: full               # full, truncate (IPv4 /24, IPv6 /48) or none
+  decisions: deny        # which decisions are logged: deny, all or none
+
+# Directory for the last good copy of every remote list (used when a fetch fails,
+# also at startup). Must be writable.
+cache_dir: /var/lib/gatekeeper
+
+# Required. Peers allowed to call /verify and to set the forwarded headers below.
+# Requests from any other peer are denied (reason untrusted_peer). The client IP is the
+# rightmost address in the client IP header that is not a trusted proxy.
+trusted_proxies:
+  - 127.0.0.1/32
+  - ::1/128
+  - 172.16.0.0/12        # e.g. the Docker network of the reverse proxy
+
+# Headers the reverse proxy sends with the original request.
+# Traefik forwardAuth and Caddy forward_auth use these defaults; for nginx auth_request
+# set them with proxy_set_header (see README).
+request:
+  client_ip_header: X-Forwarded-For
+  host_header: X-Forwarded-Host
+  uri_header: X-Forwarded-Uri
+  method_header: X-Forwarded-Method
+
+response:
+  allow_status: 200
+  deny_status: 403
+
+# GeoIP databases in MaxMind DB format (MaxMind GeoLite2/GeoIP2, DB-IP Lite). All
+# optional; nothing is bundled or downloaded. Each file is watched and reloaded when it
+# changes (e.g. by a geoipupdate container). A matcher needs its database:
+#   country → country (or city), region/city → city, asn → asn.
+geoip:
+  country: /data/geoip/GeoLite2-Country.mmdb
+  city: /data/geoip/GeoLite2-City.mmdb
+  asn: /data/geoip/GeoLite2-ASN.mmdb
+
+# Further files with lists, policies and routes. A directory loads every *.yaml/*.yml
+# in it (not recursive), in name order. Relative paths are relative to this file.
+# Names of lists, policies and routes must be unique across all files.
+sources:
+  - path: policies/
+
+# Lists, policies and routes MAY also be defined here, exactly as in a source file.
+# See example/policies/ for their format.
