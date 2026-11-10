@@ -1,12 +1,15 @@
----
+# Example deployment next to a reverse proxy. Copy example/config.yaml and
+# example/policies/ into ./config and adjust them.
 services:
-  app:
+  gatekeeper:
     image: ghcr.io/dombyte/gatekeeper:latest
     volumes:
-      - ./config/config.yaml:/app/configs/config.yaml:ro
-      - ./config/dynamic.yaml:/app/configs/dynamic.yaml:ro
-      - ./example/lists:/app/example/lists:ro
+      - ./config:/etc/gatekeeper:ro          # config.yaml, policies/, lists
+      - ./geoip:/data/geoip:ro                # MaxMind DB files (optional)
+      - gatekeeper-cache:/var/lib/gatekeeper  # last good copy of remote lists
     environment:
       - TZ=Europe/Berlin
-    command: serve --config configs/config.yaml
     restart: unless-stopped
+
+volumes:
+  gatekeeper-cache:

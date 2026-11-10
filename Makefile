@@ -8,7 +8,7 @@ GOVERSION := $(shell go version | awk '{print $$3}')
 
 # Build flags for small binary
 LDFLAGS := -s -w
-BUILD_FLAGS := -ldflags "-X main.Version=$(VERSION) -X main.Commit=$(COMMIT) -X main.BuildDate=$(DATE) -X main.GoVersion=$(GOVERSION) $(LDFLAGS)"
+BUILD_FLAGS := -trimpath -ldflags "-X main.Version=$(VERSION) -X main.Commit=$(COMMIT) -X main.BuildDate=$(DATE) -X main.GoVersion=$(GOVERSION) $(LDFLAGS)"
 
 .PHONY: build
 build:
@@ -23,8 +23,13 @@ all: build
 
 .PHONY: run
 run: build
-	./$(BINARY_NAME) serve -c configs/config.yaml
+	./$(BINARY_NAME) serve --config example/config.yaml
 
 .PHONY: check
 check:
 	./scripts/pre-commit.sh
+
+# Hot path benchmarks (not part of check).
+.PHONY: bench
+bench:
+	go test -run '^$$' -bench . -benchmem ./internal/policy/ ./internal/api/

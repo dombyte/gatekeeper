@@ -1,10 +1,20 @@
-FROM alpine:latest AS builder
-RUN apk --update add ca-certificates tzdata
+# Built by goreleaser: the binary is prebuilt and copied into the build context.
+# ca-certificates and zoneinfo are arch-independent: this stage runs natively on the
+# build host, so no step here needs QEMU (release.yml still sets it up, as goreleaser requires).
+FROM --platform=$BUILDPLATFORM alpine:3.24.3 AS builder
+RUN apk --no-cache add ca-certificates tzdata \
+    && mkdir -p /rootfs/etc/gatekeeper /rootfs/var/lib/gatekeeper \
+    && chown -R 65532:65532 /rootfs/var/lib/gatekeeper
 
 FROM scratch
-WORKDIR /app
 ARG TARGETPLATFORM
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=builder /usr/share/zoneinfo /usr/share/zoneinfo
-COPY $TARGETPLATFORM/gatekeeper /app
-ENTRYPOINT ["/app/gatekeeper"]
+COPY --from=builder /rootfs/ /
+COPY $TARGETPLATFORM/gatekeeper /usr/local/bin/gatekeeper
+USER 65532:65532
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD ["/usr/local/bin/gatekeeper", "healthcheck"]
+ENTRYPOINT ["/usr/local/bin/gatekeeper"]
+CMD ["serve"]
