@@ -118,7 +118,7 @@ make build                                   # ./gatekeeper with version info (l
   prebuilt binaries.
 - Go itself is the `go` directive in `go.mod`: CI installs it (`go-version-file`), and
   `scripts/pre-commit.sh` sets `GOTOOLCHAIN` to it, so `make check` uses the same release
-  even on a distro Go. A distro build's version (e.g. `go1.26.8-X:nodwarf5`) makes
+  even on a distro Go. A distro build's version (e.g. `go1.27.4-X:nodwarf5`) makes
   govulncheck skip the standard library without a warning. Raise the directive when a Go
   patch release fixes a standard-library vulnerability.
 
