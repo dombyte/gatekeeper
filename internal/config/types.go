@@ -1,0 +1,196 @@
+// Package config loads the gatekeeper configuration: the main YAML file and the source
+// files it lists, decoded strictly, with ${VAR} expansion, relative paths resolved and
+// every value validated. The result is a read-only Config; reloading means loading again.
+package config
+
+import (
+	"net/netip"
+	"time"
+)
+
+// Version is the only supported format version.
+const Version = 1
+
+// Config is the complete, validated configuration. Lists and policies are sorted by
+// name, routes keep the order of the files they come from.
+type Config struct {
+	// Version is the format version (always 1).
+	Version int
+	// Server configures the public listener.
+	Server Server
+	// Admin configures the admin listener.
+	Admin Admin
+	// Log configures logging.
+	Log Log
+	// CacheDir holds the last good copy of every remote list.
+	CacheDir string
+	// TrustedProxies are the peers allowed to ask for decisions.
+	TrustedProxies []netip.Prefix
+	// Request names the forwarded headers.
+	Request Request
+	// Response sets the status codes.
+	Response Response
+	// GeoIP holds the paths of the MaxMind DB files.
+	GeoIP GeoIP
+	// Lists are the IP lists of all files.
+	Lists []List
+	// Policies are the named rule blocks of all files.
+	Policies []Policy
+	// Routes are the routes of all files.
+	Routes []Route
+	// Files are all configuration files read, the main file first.
+	Files []string
+	// SourceDirs are the directories listed in sources.
+	SourceDirs []string
+}
+
+// Server configures the public listener.
+type Server struct {
+	Listen       string   `yaml:"listen"`
+	ReadTimeout  Duration `yaml:"read_timeout"`
+	WriteTimeout Duration `yaml:"write_timeout"`
+	IdleTimeout  Duration `yaml:"idle_timeout"`
+}
+
+// Admin configures the admin listener.
+type Admin struct {
+	Listen string `yaml:"listen"`
+	// Token, when set, is required as a bearer token on every admin endpoint but /health.
+	Token string `yaml:"token"`
+}
+
+// Log configures logging.
+type Log struct {
+	Level     string `yaml:"level"`
+	Format    string `yaml:"format"`
+	File      string `yaml:"file"`
+	Rotate    Rotate `yaml:"rotate"`
+	IP        string `yaml:"ip"`
+	Decisions string `yaml:"decisions"`
+}
+
+// Rotate configures the rotation of the log file.
+type Rotate struct {
+	MaxSizeMB   int    `yaml:"max_size_mb"`
+	MaxAgeDays  int    `yaml:"max_age_days"`
+	MaxBackups  int    `yaml:"max_backups"`
+	Compression string `yaml:"compression"`
+}
+
+// Request names the headers that carry the original request.
+type Request struct {
+	ClientIPHeader string `yaml:"client_ip_header"`
+	HostHeader     string `yaml:"host_header"`
+	URIHeader      string `yaml:"uri_header"`
+	MethodHeader   string `yaml:"method_header"`
+	// LowercasePaths lowercases the path before matching, for case-insensitive backends.
+	LowercasePaths bool `yaml:"lowercase_paths"`
+}
+
+// Response sets the status codes of decisions.
+type Response struct {
+	AllowStatus int `yaml:"allow_status"`
+	DenyStatus  int `yaml:"deny_status"`
+}
+
+// GeoIP holds the optional paths of the MaxMind DB files.
+type GeoIP struct {
+	Country string `yaml:"country"`
+	City    string `yaml:"city"`
+	ASN     string `yaml:"asn"`
+}
+
+// Source is a file or directory with lists, policies and routes.
+type Source struct {
+	Path string `yaml:"path"`
+}
+
+// List is a named IP list.
+type List struct {
+	// Name is the list name.
+	Name string
+	// File is the configuration file that defines the list.
+	File string
+	// Sources are the list's sources; their entries are merged.
+	Sources []ListSource
+}
+
+// ListSource is one source of a list: exactly one of File and URL is set.
+type ListSource struct {
+	File    string            `yaml:"file"`
+	URL     string            `yaml:"url"`
+	MaxSize ByteSize          `yaml:"max_size"`
+	Refresh Duration          `yaml:"refresh"`
+	Timeout Duration          `yaml:"timeout"`
+	Headers map[string]string `yaml:"headers"`
+}
+
+// Policy is a named, reusable block of rules.
+type Policy struct {
+	// Name is the policy name.
+	Name string
+	// File is the configuration file that defines the policy.
+	File string
+	// Rules are the policy's rules in order.
+	Rules []Rule
+}
+
+// Route selects the rules for requests by host and path.
+type Route struct {
+	Name  string     `yaml:"name"`
+	Host  StringList `yaml:"host"`
+	Path  StringList `yaml:"path"`
+	Rules []Rule     `yaml:"rules"`
+	// File is the configuration file that defines the route.
+	File string `yaml:"-"`
+}
+
+// Rule is one rule: exactly one of Allow, Deny and Use is set.
+type Rule struct {
+	Name  string     `yaml:"name"`
+	Allow *Condition `yaml:"allow"`
+	Deny  *Condition `yaml:"deny"`
+	Use   string     `yaml:"use"`
+}
+
+// Condition is `always` or a map of matchers that must all match.
+type Condition struct {
+	// Always is set by the scalar `always`.
+	Always    bool                   `yaml:"-"`
+	All       []Condition            `yaml:"all"`
+	Any       []Condition            `yaml:"any"`
+	Not       *Condition             `yaml:"not"`
+	List      StringList             `yaml:"list"`
+	CIDR      StringList             `yaml:"cidr"`
+	Country   StringList             `yaml:"country"`
+	Region    StringList             `yaml:"region"`
+	City      StringList             `yaml:"city"`
+	ASN       Uint32List             `yaml:"asn"`
+	Method    StringList             `yaml:"method"`
+	Path      StringList             `yaml:"path"`
+	PathExact StringList             `yaml:"path_exact"`
+	PathRegex StringList             `yaml:"path_regex"`
+	Header    map[string]HeaderMatch `yaml:"header"`
+}
+
+// HeaderMatch is `present`, `absent` or a map with exactly one of equals, prefix and
+// regex.
+type HeaderMatch struct {
+	Present bool       `yaml:"-"`
+	Absent  bool       `yaml:"-"`
+	Equals  StringList `yaml:"equals"`
+	Prefix  StringList `yaml:"prefix"`
+	Regex   string     `yaml:"regex"`
+}
+
+// Duration is a time.Duration written with a unit (30s, 5m).
+type Duration time.Duration
+
+// ByteSize is a size in bytes written with a unit (64MiB).
+type ByteSize int64
+
+// StringList is a list of strings that may be written as a single string.
+type StringList []string
+
+// Uint32List is a list of numbers that may be written as a single number.
+type Uint32List []uint32

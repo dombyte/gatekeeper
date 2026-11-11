@@ -1,0 +1,287 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"reflect"
+	"strconv"
+	"strings"
+
+	"go.yaml.in/yaml/v4"
+)
+
+// maxFileSize bounds a configuration file; anything larger is a mistake.
+const maxFileSize = 16 << 20
+
+// readNode parses the YAML file at path and returns its top-level node.
+func readNode(path string) (*yaml.Node, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err // an *fs.PathError names the operation and the file
+	}
+	if info.Size() > maxFileSize {
+		return nil, fmt.Errorf("%s: %w", path, ErrTooLarge)
+	}
+	data, err := os.ReadFile(path) // #nosec G304 -- configuration files are chosen by the operator
+	if err != nil {
+		return nil, err
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if len(doc.Content) == 0 {
+		return nil, fmt.Errorf("%s: %w", path, ErrEmpty)
+	}
+	return doc.Content[0], nil
+}
+
+// decodeStrict checks n for unknown keys against out's type, expands ${VAR} references
+// and decodes it into out. All problems are returned, each naming file and path.
+func decodeStrict(file string, n *yaml.Node, out any, getenv func(string) string) []error {
+	errs := unknownKeys(n, reflect.TypeOf(out), "")
+	errs = append(errs, expandNode(n, getenv, "")...)
+	if err := n.Decode(out); err != nil {
+		errs = append(errs, decodeErrors(err, n)...)
+	}
+	return inFile(file, errs)
+}
+
+// inFile sets the file of every FieldError in errs and wraps the others.
+func inFile(file string, errs []error) []error {
+	for i, err := range errs {
+		var fe *FieldError
+		if errors.As(err, &fe) {
+			fe.File = file
+			continue
+		}
+		errs[i] = &FieldError{File: file, Problem: err.Error()}
+	}
+	return errs
+}
+
+// decodeErrors splits a YAML decoding error into one error per problem, each with the
+// path of the value it is about (the decoder reports only its position).
+func decodeErrors(err error, root *yaml.Node) []error {
+	var load *yaml.LoadErrors
+	if !errors.As(err, &load) {
+		return []error{err}
+	}
+	paths := map[[2]int]string{}
+	valuePaths(root, "", paths)
+	errs := make([]error, 0, len(load.Errors))
+	for _, e := range load.Errors {
+		path, ok := paths[[2]int{e.Mark.Line, e.Mark.Column}]
+		if !ok {
+			path = "line " + strconv.Itoa(e.Mark.Line)
+		}
+		errs = append(errs, &FieldError{
+			Path: path, Problem: fmt.Sprintf("%s (line %d)", e.Message, e.Mark.Line),
+		})
+	}
+	return errs
+}
+
+// valuePaths records the path of every value below n by its line and column.
+func valuePaths(n *yaml.Node, path string, paths map[[2]int]string) {
+	switch n.Kind {
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			child, value := joinPath(path, n.Content[i].Value), n.Content[i+1]
+			paths[[2]int{value.Line, value.Column}] = child
+			valuePaths(value, child, paths)
+		}
+	case yaml.SequenceNode:
+		for i, c := range n.Content {
+			child := indexPath(path, i)
+			paths[[2]int{c.Line, c.Column}] = child
+			valuePaths(c, child, paths)
+		}
+	}
+}
+
+// unknownKeys returns an error for every mapping key below n that matches no field of t.
+// Aliases are followed, merge keys (<<) are checked against t, and top-level keys
+// starting with "x-" are free (a place for anchors). Type mismatches are left to Decode.
+func unknownKeys(n *yaml.Node, t reflect.Type, path string) []error {
+	n = resolveAlias(n)
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if n.Kind == yaml.SequenceNode && t.Kind() == reflect.Slice {
+		return unknownListKeys(n, t.Elem(), path)
+	}
+	if n.Kind != yaml.MappingNode {
+		return nil
+	}
+	switch t.Kind() {
+	case reflect.Map:
+		return unknownMapKeys(n, t.Elem(), path)
+	case reflect.Struct:
+		return unknownStructKeys(n, t, path)
+	default:
+		return nil
+	}
+}
+
+// unknownListKeys checks every entry of list n against elem.
+func unknownListKeys(n *yaml.Node, elem reflect.Type, path string) []error {
+	var errs []error
+	for i, c := range n.Content {
+		errs = append(errs, unknownKeys(c, elem, indexPath(path, i))...)
+	}
+	return errs
+}
+
+// unknownMapKeys checks every value of mapping n against elem (any key is allowed).
+func unknownMapKeys(n *yaml.Node, elem reflect.Type, path string) []error {
+	var errs []error
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		child := joinPath(path, n.Content[i].Value)
+		errs = append(errs, unknownKeys(n.Content[i+1], elem, child)...)
+	}
+	return errs
+}
+
+// unknownStructKeys checks the keys of mapping n against the fields of struct t.
+func unknownStructKeys(n *yaml.Node, t reflect.Type, path string) []error {
+	fields := yamlFields(t)
+	var errs []error
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		key, value := n.Content[i], n.Content[i+1]
+		switch {
+		case key.Value == "<<":
+			errs = append(errs, mergedKeys(value, t, path)...)
+		case path == "" && strings.HasPrefix(key.Value, "x-"):
+		default:
+			child := joinPath(path, key.Value)
+			elem, ok := fields[key.Value]
+			if !ok {
+				errs = append(errs, &FieldError{
+					Path: child, Problem: fmt.Sprintf("unknown key (line %d)", key.Line),
+				})
+				continue
+			}
+			errs = append(errs, unknownKeys(value, elem, child)...)
+		}
+	}
+	return errs
+}
+
+// resolveAlias returns the node an alias points to, or n itself.
+func resolveAlias(n *yaml.Node) *yaml.Node {
+	if n.Kind == yaml.AliasNode && n.Alias != nil {
+		return n.Alias
+	}
+	return n
+}
+
+// mergedKeys checks the mappings merged into a mapping of type t: one, or a list of them.
+func mergedKeys(n *yaml.Node, t reflect.Type, path string) []error {
+	n = resolveAlias(n)
+	if n.Kind != yaml.SequenceNode {
+		return unknownKeys(n, t, path)
+	}
+	var errs []error
+	for _, c := range n.Content {
+		errs = append(errs, unknownKeys(c, t, path)...)
+	}
+	return errs
+}
+
+// yamlFields maps the YAML keys of struct t (including inlined structs) to their types.
+func yamlFields(t reflect.Type) map[string]reflect.Type {
+	fields := map[string]reflect.Type{}
+	for f := range t.Fields() {
+		name, opts, _ := strings.Cut(f.Tag.Get("yaml"), ",")
+		switch {
+		case opts == "inline":
+			for k, v := range yamlFields(f.Type) {
+				fields[k] = v
+			}
+		case name != "" && name != "-":
+			fields[name] = f.Type
+		}
+	}
+	return fields
+}
+
+// joinPath returns the dotted path of key below path.
+func joinPath(path, key string) string {
+	if path == "" {
+		return key
+	}
+	return path + "." + key
+}
+
+// indexPath returns the path of list entry i below path.
+func indexPath(path string, i int) string {
+	return path + "[" + strconv.Itoa(i) + "]"
+}
+
+// expandNode replaces ${VAR} references in the scalar values below n (not in keys) and
+// returns an error, with the field path, for every variable that is unset or empty and
+// has no default. A plain scalar is re-typed after the expansion, so "${PORT}" can fill
+// a number.
+func expandNode(n *yaml.Node, getenv func(string) string, path string) []error {
+	var errs []error
+	switch n.Kind {
+	case yaml.ScalarNode:
+		errs = expandScalar(n, getenv, path)
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			errs = append(errs, expandNode(n.Content[i+1], getenv,
+				joinPath(path, n.Content[i].Value))...)
+		}
+	default:
+		for i, c := range n.Content {
+			errs = append(errs, expandNode(c, getenv, indexPath(path, i))...)
+		}
+	}
+	return errs
+}
+
+// expandScalar expands the value of the scalar node n (see expandNode).
+func expandScalar(n *yaml.Node, getenv func(string) string, path string) []error {
+	v, missing := expand(n.Value, getenv)
+	errs := make([]error, 0, len(missing))
+	for _, name := range missing {
+		errs = append(errs, &FieldError{Path: path, Problem: fmt.Sprintf(
+			"$%s is not set (line %d); write ${%s:-} for an optional value, or $$ for "+
+				"a literal $", name, n.Line, name)})
+	}
+	if v != n.Value {
+		n.Value = v
+		if n.Style == 0 {
+			n.Tag = ""
+		}
+	}
+	return errs
+}
+
+// expand replaces $VAR and ${VAR} with getenv(VAR); ${VAR:-default} uses default when
+// VAR is unset or empty, and $$ is a literal $. It also returns the variables without a
+// default that are unset or empty.
+func expand(s string, getenv func(string) string) (string, []string) {
+	if !strings.Contains(s, "$") {
+		return s, nil
+	}
+	var missing []string
+	out := os.Expand(s, func(name string) string {
+		if name == "$" {
+			return "$"
+		}
+		name, def, hasDefault := strings.Cut(name, ":-")
+		v := getenv(name)
+		switch {
+		case v != "":
+			return v
+		case hasDefault:
+			return def
+		}
+		missing = append(missing, name)
+		return ""
+	})
+	return out, missing
+}
