@@ -49,6 +49,7 @@ func TestLoadCountry(t *testing.T) {
 	_, ok = d.ASN(ip("192.0.2.9"))
 	assert.False(t, ok)
 	assert.Nil(t, d.Locations())
+	assert.Zero(t, d.LocationCount())
 }
 
 func TestLoadCity(t *testing.T) {
@@ -70,6 +71,11 @@ func TestLoadCity(t *testing.T) {
 	assert.Equal(t, "DE", country(t, d, "198.51.100.1"), "country from the city database")
 	assert.Equal(t, "FR", country(t, d, "203.0.113.1"))
 	assert.Equal(t, KindCity, d.Infos()[0].Kind)
+	assert.Equal(t, 3, d.LocationCount())
+	c, region, city := d.LocationInfo(id)
+	assert.Equal(t, pack("DE"), c)
+	assert.Equal(t, "DE-BY", region)
+	assert.Equal(t, "munich", city)
 }
 
 func TestLoadASN(t *testing.T) {

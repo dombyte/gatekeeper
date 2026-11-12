@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/dombyte/gatekeeper/internal/util"
 )
 
 // Limits checked by validation.
@@ -338,7 +340,7 @@ func parseProxies(file string, values []string) ([]netip.Prefix, []error) {
 	out := make([]netip.Prefix, 0, len(values))
 	var errs []error
 	for i, s := range values {
-		p, err := parsePrefix(s)
+		p, err := util.ParsePrefix(s)
 		if err != nil {
 			errs = append(errs, &FieldError{
 				File: file, Path: indexPath("trusted_proxies", i),
@@ -349,22 +351,4 @@ func parseProxies(file string, values []string) ([]netip.Prefix, []error) {
 		out = append(out, p)
 	}
 	return out, errs
-}
-
-// parsePrefix parses an IP address (as a single-address prefix) or a CIDR range; IPv4
-// in IPv6 is unmapped and host bits are masked.
-func parsePrefix(s string) (netip.Prefix, error) {
-	if !strings.Contains(s, "/") {
-		a, err := netip.ParseAddr(s)
-		if err != nil {
-			return netip.Prefix{}, err
-		}
-		a = a.Unmap().WithZone("")
-		return netip.PrefixFrom(a, a.BitLen()), nil
-	}
-	p, err := netip.ParsePrefix(s)
-	if err != nil {
-		return netip.Prefix{}, err
-	}
-	return p.Masked(), nil
 }

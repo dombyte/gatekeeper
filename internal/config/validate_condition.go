@@ -3,6 +3,8 @@ package config
 import (
 	"regexp"
 	"slices"
+
+	"github.com/dombyte/gatekeeper/internal/util"
 )
 
 // condition checks a condition and everything below it.
@@ -52,7 +54,7 @@ func (v *validator) ipMatchers(file, path string, c *Condition) {
 		return slices.ContainsFunc(v.cfg.Lists, func(l List) bool { return l.Name == name })
 	}, "unknown list")
 	v.values(file, path+".cidr", c.CIDR, func(s string) bool {
-		_, err := parsePrefix(s)
+		_, err := util.ParsePrefix(s)
 		return err == nil
 	}, "no IP address or CIDR range")
 }

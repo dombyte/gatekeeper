@@ -318,6 +318,15 @@ func (d *Data) Locations() []Location {
 	return d.city.locations
 }
 
+// LocationCount returns the number of locations (IDs are 0 … LocationCount-1).
+func (d *Data) LocationCount() int { return len(d.Locations()) }
+
+// LocationInfo returns the packed country, region and lowercased city of a location.
+func (d *Data) LocationInfo(id uint32) (country uint16, region, city string) {
+	loc := d.city.locations[id]
+	return loc.Country, loc.Region, loc.City
+}
+
 // ASN returns the AS number of ip (ASN database).
 func (d *Data) ASN(ip netip.Addr) (uint32, bool) {
 	if d.asn == nil {
