@@ -1,0 +1,167 @@
+package geoip
+
+import (
+	"net/netip"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/dombyte/gatekeeper/internal/geoip/geoiptest"
+	"github.com/dombyte/gatekeeper/internal/util"
+)
+
+func ip(s string) netip.Addr { return netip.MustParseAddr(s) }
+
+func country(t *testing.T, d *Data, addr string) string {
+	t.Helper()
+	c, ok := d.Country(ip(addr))
+	if !ok {
+		return ""
+	}
+	return util.UnpackCountry(c)
+}
+
+func TestLoadCountry(t *testing.T) {
+	t.Parallel()
+	path := geoiptest.Write(t, "GeoLite2-Country", []geoiptest.Network{
+		{CIDR: "192.0.2.0/24", Country: "DE"},
+		{CIDR: "198.51.100.0/24", Country: "AT"},
+		{CIDR: "2001:db8::/32", Country: "CH"},
+		{CIDR: "203.0.113.0/24"}, // no country
+	})
+	db, err := LoadCountry(path)
+	require.NoError(t, err)
+	assert.Equal(t, 3, db.info.Networks)
+	assert.Equal(t, "GeoLite2-Country", db.info.DatabaseType)
+	assert.WithinDuration(t, time.Now(), db.info.BuildTime, time.Hour)
+	d := NewData(db, nil, nil)
+	assert.True(t, d.HasCountry())
+	assert.Equal(t, "DE", country(t, d, "192.0.2.9"))
+	assert.Equal(t, "AT", country(t, d, "198.51.100.1"))
+	assert.Equal(t, "CH", country(t, d, "2001:db8::5"))
+	assert.Empty(t, country(t, d, "203.0.113.1"))
+	assert.Empty(t, country(t, d, "10.0.0.1"))
+	_, ok := d.Location(ip("192.0.2.9"))
+	assert.False(t, ok)
+	_, ok = d.ASN(ip("192.0.2.9"))
+	assert.False(t, ok)
+	assert.Nil(t, d.Locations())
+}
+
+func TestLoadCity(t *testing.T) {
+	t.Parallel()
+	path := geoiptest.Write(t, "GeoLite2-City", []geoiptest.Network{
+		{CIDR: "192.0.2.0/25", Country: "DE", Region: "BY", City: "Munich"},
+		{CIDR: "192.0.2.128/25", Country: "DE", Region: "BY", City: "Munich"},
+		{CIDR: "198.51.100.0/24", Country: "DE", Region: "HE", City: "Frankfurt am Main"},
+		{CIDR: "203.0.113.0/24", Country: "FR"},
+	})
+	db, err := LoadCity(path)
+	require.NoError(t, err)
+	d := NewData(nil, db, nil)
+	assert.Len(t, d.Locations(), 3, "identical records share one location")
+	id, ok := d.Location(ip("192.0.2.200"))
+	require.True(t, ok)
+	assert.Equal(t, Location{Country: pack("DE"), Region: "DE-BY", City: "munich"},
+		d.Locations()[id])
+	assert.Equal(t, "DE", country(t, d, "198.51.100.1"), "country from the city database")
+	assert.Equal(t, "FR", country(t, d, "203.0.113.1"))
+	assert.Equal(t, KindCity, d.Infos()[0].Kind)
+}
+
+func TestLoadASN(t *testing.T) {
+	t.Parallel()
+	path := geoiptest.Write(t, "GeoLite2-ASN", []geoiptest.Network{
+		{CIDR: "192.0.2.0/24", ASN: 64496},
+	})
+	db, err := LoadASN(path)
+	require.NoError(t, err)
+	d := NewData(nil, nil, db)
+	n, ok := d.ASN(ip("192.0.2.1"))
+	require.True(t, ok)
+	assert.Equal(t, uint32(64496), n)
+	assert.False(t, d.HasCountry())
+	_, ok = d.Country(ip("192.0.2.1"))
+	assert.False(t, ok)
+}
+
+func TestLoad_Errors(t *testing.T) {
+	t.Parallel()
+	asn := geoiptest.Write(t, "GeoLite2-ASN", []geoiptest.Network{{CIDR: "192.0.2.0/24", ASN: 1}})
+	_, err := LoadCountry(asn)
+	require.ErrorIs(t, err, ErrWrongType)
+	_, err = LoadCity(asn)
+	require.ErrorIs(t, err, ErrWrongType)
+	empty := geoiptest.Write(t, "GeoLite2-Country", []geoiptest.Network{{CIDR: "192.0.2.0/24"}})
+	_, err = LoadCountry(empty)
+	require.ErrorIs(t, err, ErrNoNetworks)
+	_, err = LoadASN(empty)
+	require.ErrorIs(t, err, ErrWrongType)
+	_, err = LoadCountry("/nonexistent.mmdb")
+	require.Error(t, err)
+}
+
+func TestLoader(t *testing.T) {
+	t.Parallel()
+	path := geoiptest.Write(t, "GeoLite2-Country", []geoiptest.Network{
+		{CIDR: "192.0.2.0/24", Country: "DE"},
+	})
+	var l Loader
+	d1, changed, err := l.Load(Paths{Country: path})
+	require.NoError(t, err)
+	assert.True(t, changed)
+	d2, changed, err := l.Load(Paths{Country: path})
+	require.NoError(t, err)
+	assert.False(t, changed)
+	assert.Same(t, d1.country, d2.country, "an unchanged file is not loaded again")
+
+	// A replaced file is loaded again.
+	next := geoiptest.Write(t, "GeoLite2-Country", []geoiptest.Network{
+		{CIDR: "192.0.2.0/24", Country: "AT"},
+	})
+	data, err := os.ReadFile(next)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+	require.NoError(t, os.Chtimes(path, time.Now(), time.Now().Add(time.Hour)))
+	d3, changed, err := l.Load(Paths{Country: path})
+	require.NoError(t, err)
+	assert.True(t, changed)
+	assert.Equal(t, "AT", country(t, d3, "192.0.2.1"))
+
+	// A broken file fails and keeps the previous database.
+	require.NoError(t, os.WriteFile(path, []byte("broken"), 0o600))
+	_, _, err = l.Load(Paths{Country: path})
+	require.Error(t, err)
+	assert.Same(t, d3.country, l.country.db)
+
+	// Removing the database is a change.
+	d4, changed, err := l.Load(Paths{})
+	require.NoError(t, err)
+	assert.True(t, changed)
+	assert.False(t, d4.HasCountry())
+	assert.Empty(t, d4.Infos())
+}
+
+func pack(code string) uint16 {
+	c, _ := util.PackCountry(code)
+	return c
+}
+
+func BenchmarkCountry(b *testing.B) {
+	path := geoiptest.Write(b, "GeoLite2-Country", []geoiptest.Network{
+		{CIDR: "192.0.2.0/24", Country: "DE"},
+	})
+	db, err := LoadCountry(path)
+	if err != nil {
+		b.Fatal(err)
+	}
+	d := NewData(db, nil, nil)
+	addr := ip("192.0.2.7")
+	b.ReportAllocs()
+	for b.Loop() {
+		d.Country(addr)
+	}
+}
