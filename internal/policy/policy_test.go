@@ -276,6 +276,8 @@ func TestEvaluate_Country(t *testing.T) {
 	assert.Equal(t, "AT", util.UnpackCountry(d.Country))
 	d = eval(snap, netip.MustParseAddr("10.0.0.1"), "example.com", "/", "GET", nil)
 	assert.Zero(t, d.Country)
+	assert.Equal(t, GeoInfo{Country: "DE", Region: "DE-BY", City: "munich"}, snap.Geo(ipAdmin))
+	assert.Equal(t, GeoInfo{Country: "DE", ASN: 64496}, snap.Geo(ipBlocked))
 }
 
 func TestReasonAndAction(t *testing.T) {

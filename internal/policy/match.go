@@ -97,7 +97,7 @@ func (n *node) matchLogic(c *evalCtx) bool {
 // matchTables checks the client IP against lists or CIDR ranges.
 func (n *node) matchTables(c *evalCtx) bool {
 	for _, t := range n.tables {
-		if t.Contains(c.req.IP) {
+		if t.Contains(c.ip) {
 			return true
 		}
 	}
@@ -124,24 +124,24 @@ func (n *node) matchGeo(c *evalCtx) bool {
 func (n *node) matchRequest(c *evalCtx) bool {
 	switch n.kind {
 	case kindMethod:
-		return slices.Contains(n.strs, c.req.Method)
+		return slices.Contains(n.strs, c.method)
 	case kindPath:
 		for _, p := range n.strs {
-			if hasPathPrefix(c.req.Path, p) {
+			if hasPathPrefix(c.path, p) {
 				return true
 			}
 		}
 		return false
 	case kindPathExact:
-		return slices.Contains(n.strs, c.req.Path)
+		return slices.Contains(n.strs, c.path)
 	default:
-		return matchAnyRegex(n.regexes, c.req.Path)
+		return matchAnyRegex(n.regexes, c.path)
 	}
 }
 
 // matchHeader checks one header of the request; any of its values may match.
 func (n *node) matchHeader(c *evalCtx) bool {
-	values := c.req.Header[n.header]
+	values := c.header[n.header]
 	switch n.mode {
 	case headerPresent:
 		return len(values) > 0

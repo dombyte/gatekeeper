@@ -8,6 +8,8 @@ package policy
 import (
 	"net/http"
 	"net/netip"
+
+	"github.com/dombyte/gatekeeper/internal/util"
 )
 
 // Action is what a matching rule does.
@@ -152,7 +154,9 @@ func (s *Snapshot) EvaluateRoute(name string, r *Request) Decision {
 
 // decide checks the rules of rt (nil: deny with missing) and adds the country.
 func (s *Snapshot) decide(rt *Route, r *Request, missing Reason) Decision {
-	c := evalCtx{req: r, geo: s.geo}
+	// The fields are copied: an interface call on geo leaks the context's contents, and a
+	// pointer to r there would move every caller's request to the heap.
+	c := evalCtx{ip: r.IP, path: r.Path, method: r.Method, header: r.Header, geo: s.geo}
 	d := Decision{Reason: missing}
 	if rt != nil {
 		d = Decision{Reason: ReasonDefaultDeny, Route: rt}
@@ -175,7 +179,10 @@ func (s *Snapshot) decide(rt *Route, r *Request, missing Reason) Decision {
 
 // evalCtx carries one evaluation; GeoIP values are looked up at most once.
 type evalCtx struct {
-	req        *Request
+	ip         netip.Addr
+	path       string
+	method     string
+	header     http.Header
 	geo        GeoLookup
 	looked     uint8
 	countryVal uint16
@@ -195,7 +202,7 @@ const (
 func (c *evalCtx) country() (uint16, bool) {
 	if c.looked&geoCountry == 0 {
 		c.looked |= geoCountry
-		if v, ok := c.geo.Country(c.req.IP); ok {
+		if v, ok := c.geo.Country(c.ip); ok {
 			c.countryVal, c.found = v, c.found|geoCountry
 		}
 	}
@@ -206,7 +213,7 @@ func (c *evalCtx) country() (uint16, bool) {
 func (c *evalCtx) location() (uint32, bool) {
 	if c.looked&geoLocation == 0 {
 		c.looked |= geoLocation
-		if v, ok := c.geo.Location(c.req.IP); ok {
+		if v, ok := c.geo.Location(c.ip); ok {
 			c.locVal, c.found = v, c.found|geoLocation
 		}
 	}
@@ -217,9 +224,30 @@ func (c *evalCtx) location() (uint32, bool) {
 func (c *evalCtx) asn() (uint32, bool) {
 	if c.looked&geoASN == 0 {
 		c.looked |= geoASN
-		if v, ok := c.geo.ASN(c.req.IP); ok {
+		if v, ok := c.geo.ASN(c.ip); ok {
 			c.asnVal, c.found = v, c.found|geoASN
 		}
 	}
 	return c.asnVal, c.found&geoASN != 0
+}
+
+// GeoInfo is the GeoIP data of an address, for /check and debugging.
+type GeoInfo struct {
+	Country string `json:"country,omitempty"`
+	Region  string `json:"region,omitempty"`
+	City    string `json:"city,omitempty"`
+	ASN     uint32 `json:"asn,omitempty"`
+}
+
+// Geo returns the GeoIP data of ip (empty fields where there is none).
+func (s *Snapshot) Geo(ip netip.Addr) GeoInfo {
+	var g GeoInfo
+	if c, ok := s.geo.Country(ip); ok {
+		g.Country = util.UnpackCountry(c)
+	}
+	if id, ok := s.geo.Location(ip); ok {
+		_, g.Region, g.City = s.geo.LocationInfo(id)
+	}
+	g.ASN, _ = s.geo.ASN(ip)
+	return g
 }

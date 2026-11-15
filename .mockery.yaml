@@ -11,3 +11,9 @@ packages:
   github.com/dombyte/gatekeeper/internal/util:
     interfaces:
       Clock:
+  github.com/dombyte/gatekeeper/internal/api:
+    interfaces:
+      StateSource:
+      Recorder:
+      Reloader:
+      StateReporter:
