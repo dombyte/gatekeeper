@@ -111,7 +111,7 @@ func (a *Admin) check(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st := a.d.State.Current()
-	req, err := checkRequest(&in, st.Request.LowercasePaths)
+	req, err := CheckRequestFor(&in, st.Request.LowercasePaths)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, errorBody{err.Error()})
 		return
@@ -144,8 +144,8 @@ var (
 	errCheckMethod = errors.New("method: invalid")
 )
 
-// checkRequest validates and normalises a check request (path default /, method GET).
-func checkRequest(in *CheckRequest, lowercasePaths bool) (*policy.Request, error) {
+// CheckRequestFor validates and normalises a check request (path default /, method GET).
+func CheckRequestFor(in *CheckRequest, lowercasePaths bool) (*policy.Request, error) {
 	ip, err := netip.ParseAddr(in.IP)
 	if err != nil {
 		return nil, errCheckIP
