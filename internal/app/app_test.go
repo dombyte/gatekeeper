@@ -223,3 +223,13 @@ func TestHealthcheck_Down(t *testing.T) {
 		io.Discard))
 	require.Error(t, err)
 }
+
+func TestIsLoopback(t *testing.T) {
+	t.Parallel()
+	for listen, want := range map[string]bool{
+		"127.0.0.1:9090": true, "[::1]:9090": true, "localhost:9090": true,
+		":9090": false, "0.0.0.0:9090": false, "10.0.0.1:9090": false, "bad": false,
+	} {
+		assert.Equal(t, want, isLoopback(listen), listen)
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"sync/atomic"
 	"time"
 
@@ -98,7 +99,24 @@ func New(opts Options) (*App, error) {
 		a.close()
 		return nil, err
 	}
+	if cfg.Admin.Token == "" && !isLoopback(cfg.Admin.Listen) {
+		a.log.Warn().Str("listen", cfg.Admin.Listen).
+			Msg("the admin listener is not on loopback and has no token: set admin.token")
+	}
 	return a, nil
+}
+
+// isLoopback reports whether listen binds a loopback address only.
+func isLoopback(listen string) bool {
+	host, _, err := net.SplitHostPort(listen)
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.IsLoopback()
 }
 
 // create builds the components.
