@@ -41,7 +41,7 @@ log:
   decisions: deny        # which decisions are logged: deny, all or none
 
 # Directory for the last good copy of every remote list (used when a fetch fails,
-# also at startup). Must be writable.
+# also at startup). Must be writable. Remote lists must use https://.
 cache_dir: /var/lib/gatekeeper
 
 # Required. Peers allowed to call /verify and to set the forwarded headers below.
@@ -60,6 +60,7 @@ request:
   host_header: X-Forwarded-Host
   uri_header: X-Forwarded-Uri
   method_header: X-Forwarded-Method
+  lowercase_paths: false # true for case-insensitive backends (IIS): /ADMIN matches /admin
 
 response:
   allow_status: 200

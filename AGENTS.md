@@ -38,8 +38,10 @@ method and headers.
   and admin), usually in a container next to the reverse proxy. Shipped as a multi-arch
   `scratch` image on ghcr.io and as release archives.
 - **Performance:** every proxied request is evaluated. A decision MUST NOT allocate or take
-  a lock (section 13); target < 1 µs per evaluation with 100 routes and lists of 1 M
-  entries, so throughput is bounded by HTTP handling, not by the policy.
+  a lock (section 13). Measured on an 8-core desktop: 35–65 ns per evaluation with 100
+  routes and a 1 M-entry list, about 190 ns for the whole `/verify` handler, about
+  400 000 requests/s end to end over HTTP/1.1 keep-alive; throughput is bounded by
+  net/http, not by the policy.
 
 ### Quick reference
 
@@ -85,15 +87,18 @@ golangci-lint run --config .golangci.yml     # full linter set (section 12)
 go tool deadcode -test ./...                 # unused exported code
 go tool govulncheck ./...                    # known vulnerabilities
 go test -race ./...                          # all unit tests, as in CI
-go test -run '^$' -bench . -benchmem ./internal/policy/ ./internal/api/   # hot path
+make bench                                   # hot path benchmarks (policy, api)
 go tool mockery                              # regenerate mocks (.mockery.yaml)
 make build                                   # ./gatekeeper with version info (ldflags)
 ./gatekeeper serve --config example/config.yaml
 ./gatekeeper validate --config example/config.yaml          # check config, print routes
 ./gatekeeper check --config example/config.yaml --ip 192.0.2.1 \
     --host admin.example.com --path /admin [--method GET] [--header K=V] [--route admin]
+./gatekeeper healthcheck                     # GET /health of the admin listener (HEALTHCHECK)
 ./gatekeeper version                         # build info (also --version, -v)
 ```
+
+- `--config`/`-c` defaults to `GATEKEEPER_CONFIG`, else `/etc/gatekeeper/config.yaml`.
 
 - CI: `.github/workflows/checks.yml` (push to main, PRs, reused by the release).
 - Release: push a `vX.Y.Z` tag on `main`; `release.yml` runs the checks, then goreleaser
@@ -127,8 +132,9 @@ make build                                   # ./gatekeeper with version info (l
 ## 3. Project Structure
 
 ```
-cmd/gatekeeper/main.go   main package: cobra commands (serve, validate, check, version),
-                         signal context, shutdown deadline, exit code, build info
+cmd/gatekeeper/          main package: cobra commands (serve, validate, check,
+                         healthcheck, version), signal context, shutdown deadline, exit
+                         codes, build info
 internal/app/            composition root: config → settings, Create* factories, the
                          reloader (single writer of the snapshot), lifecycle of listeners,
                          watcher and list refreshers
@@ -139,14 +145,17 @@ internal/policy/         compiles Config + list tables + GeoIP into an immutable
                          route index, rules, matchers; Evaluate (the hot path)
 internal/iplist/         list text parser, file and URL sources (size limit, conditional
                          GET, cache), table build (bart.Lite), refreshers for URL sources
-internal/geoip/          MaxMind DB files → bart.Table (country, city locations, ASN)
-internal/api/            public and admin HTTP servers: request normalisation, client IP
-                         from trusted proxies, /verify, /check, /debug/state, /reload,
-                         /health, /metrics; middleware (recovery, admin token)
+internal/geoip/          MaxMind DB files → bart.Table (country, city locations, ASN),
+                         change-aware Loader; geoiptest writes small test databases
+internal/api/            State (what a request needs, swapped on reload), public and admin
+                         handlers: request normalisation, client IP from trusted proxies,
+                         /verify, /check, /debug/state, /reload, /health, /metrics;
+                         recovery, admin token, decision log, server settings
 internal/metrics/        Prometheus registry (owned, never the global one) and collectors
 internal/watch/          directory watcher: change detection by file identity, debounce
 internal/logging/        zerolog setup, rotation (timberjack), IP anonymiser
-internal/util/           RequireAll/DependencyError, Clock; clocktest (fake clock)
+internal/util/           RequireAll/DependencyError, Clock, packed country codes, the
+                         IP/CIDR parser; clocktest (fake clock)
 internal/<pkg>/mocks/    mockery output (never hand-edited)
 example/                 config.yaml (full reference, kept valid by a test), policies/
                          (lists and routes), lists/ (sample list files)
@@ -165,16 +174,17 @@ Layout rules:
 ## 4. Dependency Direction
 
 ```
-cmd/gatekeeper     → internal/app, cobra, zerolog
-internal/app       → config, policy, iplist, geoip, api, metrics, watch, logging, util
-internal/api       → policy (types only), util, zerolog
+cmd/gatekeeper     → internal/app, api (types), logging, metrics (types), cobra
+internal/app       → config, policy, iplist, geoip, api, metrics, watch, logging, util,
+                     errgroup, bart, zerolog
+internal/api       → policy, util, bart, zerolog
+internal/metrics   → policy (types), util, prometheus/client_golang
 internal/policy    → config (types only), util, bart
 internal/iplist    → util, bart, zerolog
-internal/geoip     → maxminddb-golang/v2, bart
-internal/metrics   → prometheus/client_golang
+internal/geoip     → util, bart, maxminddb-golang/v2
 internal/watch     → util, fsnotify, zerolog
 internal/logging   → zerolog, timberjack
-internal/config    → yaml (go.yaml.in/yaml/v4), stdlib
+internal/config    → util, yaml (go.yaml.in/yaml/v4)
 internal/util      → stdlib only
 ```
 
@@ -183,9 +193,10 @@ geoip)`. Dependencies flow down only; no import cycles.
 
 Rules:
 - Only `internal/app` names concrete types and wires them. Everything else talks through
-  interfaces it declares itself: `api` declares `Decider` (current snapshot), `Reloader`,
-  `StateReporter` and `Recorder` (metrics); `policy` declares `GeoLookup`, which
-  `geoip` implements.
+  interfaces it declares itself: `api` declares `StateSource` (current state),
+  `Recorder` (metrics), `Reloader` and `StateReporter`; `policy` declares `GeoLookup`,
+  which `geoip.Data` implements. `app` implements `StateSource`, `Reloader` and
+  `StateReporter`; `metrics.Recorder` implements `Recorder`.
 - `config` is imported by `app` and, as a deliberate deviation, by `policy` for the rule
   types only (section 8). Every other package declares its own `Settings` struct.
 - `policy` takes list tables as `*bart.Lite` values (data, not a dependency); it never
@@ -193,8 +204,8 @@ Rules:
 - `api` never imports `iplist`, `geoip` or `config`; what it shows on `/debug/state` comes
   through `StateReporter`.
 - Nothing imports `cmd` or `internal/app`.
-- Exported shared interface: `util.Clock` (used by `watch`, `iplist`, `api`). Every other
-  interface is declared by its consumer.
+- Exported shared interface: `util.Clock` (used by `watch`, `iplist`, `api`, `metrics`).
+  Every other interface is declared by its consumer.
 
 ---
 
@@ -202,11 +213,12 @@ Rules:
 
 gatekeeper has no database. What exists at runtime, and who writes it:
 
-- **Snapshot** (`*policy.Snapshot`): the compiled routes, rules, matchers, list tables,
-  GeoIP tables, trusted proxies, request/response settings and decision-log settings.
-  Immutable once built. Held in one `atomic.Pointer`; **written only by the reloader
-  goroutine** in `app`, read by every request with one atomic load. A request uses the
-  snapshot it loaded until it ends, also across a reload.
+- **State** (`*api.State`): the compiled policy (`*policy.Snapshot`: routes, rules,
+  matchers, list tables, GeoIP lookups), the trusted proxies, the forwarded header
+  names, the status codes, the decision-log settings and the metrics recorder bound to
+  this policy. Immutable once built. Held in one `atomic.Pointer` in `app`; **written
+  only by the reloader goroutine**, read by every request with one atomic load. A request
+  uses the state it loaded until it ends, also across a reload.
 - **List tables** (`*bart.Lite` per list): built by `iplist` with `Insert` on a private
   table, then never modified (no `InsertPersist` per entry). A reload reuses the table of
   a list whose sources did not change.
@@ -217,8 +229,9 @@ gatekeeper has no database. What exists at runtime, and who writes it:
   refresher of that URL, to a temporary file, synced and renamed.
 - **GeoIP tables**: built by `geoip` when the reloader asks for it; the reader is closed
   after the build, nothing stays mapped.
-- **Metrics**: counters are written by request handlers (pre-bound children, section 7),
-  gauges about lists/routes/GeoIP/reloads by the reloader after each swap.
+- **Metrics**: counters are written by request handlers (bound per state, section 7);
+  the state gauges (lists, sources, GeoIP, routes) are a `metrics.State` replaced by the
+  reloader and read at scrape time.
 - **Effective restart-only settings** (`server`, `admin`, `log` except `ip` and
   `decisions`): read once at startup; a reload compares against them and never changes
   them.
@@ -290,9 +303,11 @@ gatekeeper is a **long-running** process.
   `server`, `admin`, `log`, `cache_dir`, `trusted_proxies`, `request`, `response`,
   `geoip`, `sources`, `lists`, `policies`, `routes`. Source files: `lists`, `policies`,
   `routes` only.
-- Decoding is strict: unknown keys and type errors name their path and line, e.g.
-  `policies/routes.yaml: routes[2].rules[0].allow.lisst: unknown key (line 14)`.
-  Durations are strings with a unit; sizes are strings with a unit (`64MiB`).
+- Decoding is strict: unknown keys and type errors name file, path and line, e.g.
+  `policies/routes.yaml: routes[2].rules[0].allow.lisst: unknown key (line 14)`;
+  validation errors name file and path. Durations are strings with a unit; sizes are
+  strings with a unit (`64MiB`, `500KB`). A file over 16 MiB is refused. YAML anchors
+  work; top-level keys starting with `x-` are free (a place for anchors).
 - `${VAR}` and `${VAR:-default}` in scalar values are expanded once at load time from the
   process environment; `$$` is a literal `$`. An unset variable without default is an
   error with the field path. Secrets (admin token, list headers, API keys in header
@@ -308,7 +323,9 @@ gatekeeper is a **long-running** process.
   header);
   country codes are two uppercase letters, regions `CC-XXX`; regexes compile; `country`
   needs `geoip.country` or `geoip.city`, `region`/`city` need `geoip.city`, `asn` needs
-  `geoip.asn`; statuses 100–599; `refresh` ≥ 1m; sizes > 0.
+  `geoip.asn`; `allow_status` 2xx and `deny_status` 4xx/5xx; URL sources are `https://`
+  only; `refresh` ≥ 1m; sizes > 0; `refresh`, `timeout` and `headers` only on URL
+  sources.
 - **Restart-only:** `version`, `server.*`, `admin.*`, `log.*` except `log.ip` and
   `log.decisions`. Everything else is applied at runtime.
 - `example/config.yaml` and `example/policies/` stay complete, commented and valid
@@ -324,15 +341,21 @@ gatekeeper is a **long-running** process.
    `bad_request`. IPv4-mapped IPv6 is unmapped, zones are dropped.
 3. **Host** (`host_header`): lowercased, port and trailing dot removed; missing or invalid
    → deny `bad_request` (not needed for `/verify/{route}`).
-4. **Path** (`uri_header`): query and fragment removed, percent-decoded once, `.`/`..`
-   resolved and repeated slashes collapsed (`path.Clean`), always starts with `/`; a NUL
-   or control character, or a decoding error → deny `bad_request`. Paths stay
-   case-sensitive.
+4. **Path** (`uri_header`): query and fragment removed, percent-decoded once, path
+   parameters removed from every segment (`/admin;x=1/y` → `/admin/y`, as servlet
+   containers route), `.`/`..` resolved and repeated slashes collapsed (`path.Clean`).
+   Denied with `bad_request`, because a backend could read them differently: no leading
+   `/` (absolute URIs), a decoding error, a control character, a backslash, and a
+   percent-encoded `.`, `/` or `\` left after one decoding (double encoding). Paths
+   stay case-sensitive unless `request.lowercase_paths` is set (case-insensitive
+   backends).
 5. **Method** (`method_header`): uppercased; missing → deny `bad_request`.
 6. **Evaluate** against the current snapshot; write the response; record metrics; log
    per `log.decisions`.
 - `/verify` accepts every HTTP method (Traefik and Caddy send GET, nginx the original
   method); the decision uses `method_header`, never the method of the auth request.
+- The public handler matches its three paths directly (a `ServeMux` allocates per
+  request); `/verify/` without a name and any other path is 404.
 - The header matcher sees the headers of the auth request, which the proxies copy from the
   original request.
 
@@ -367,20 +390,33 @@ gatekeeper is a **long-running** process.
 - `city` names are compared case-insensitively with the English name (`names.en`) and
   resolved to location IDs when the snapshot is built; a name the database does not know
   is a warning (the database, not the config, decides which names exist), not an error.
-- Matchers are compiled into a tree of small structs behind one interface
-  (`matcher.match(*evalContext) bool`); lists, CIDRs and the trusted proxies are
-  `bart.Lite`, countries a bitset, ASNs and locations sorted slices or sets.
+- Matchers are compiled into a tree of tagged structs evaluated with a `switch`
+  (`node.match(*evalCtx)`): static calls keep the evaluation context on the stack, an
+  interface method would make it escape. Lists, CIDRs and the trusted proxies are
+  `bart.Lite`, countries and locations bitsets, AS numbers a sorted slice. The
+  evaluation context holds copies of the request fields, not a pointer to the request
+  (escape analysis is field-insensitive: the GeoIP interface call would otherwise move
+  every caller's request to the heap).
+- Within one condition the matchers run cheapest first: method and paths, headers,
+  lists and CIDRs, GeoIP, then `all`/`any`/`not`.
 
 ### IP lists
 - Sources: `file` (path) or `url`, each with `max_size` (default 64MiB); URL sources also
   `refresh` (default 1h), `timeout` (default 30s), `headers`. Entries of all sources are
   merged into one table.
 - Text format: one IP or CIDR per line; `#` and `;` start a comment; blank lines ignored;
-  host bits of a CIDR are masked. Any other line fails the source with
-  `source: line N: …`. A file may be empty; a URL response without entries fails.
+  host bits of a CIDR are masked, IPv4 in IPv6 unmapped. Any other line fails the
+  source with `source: line N: …`. A file may be empty; a URL response without entries
+  fails.
+- Tables are built with `Insert`, then `Aggregate` merges overlapping and adjacent
+  prefixes (same coverage, less memory: the example blocklist of 32 719 entries becomes
+  22 494 prefixes); `list_entries` counts the aggregated prefixes.
 - URL fetch: HTTPS certificates are always verified; at most 3 redirects, never from HTTPS
   to HTTP; `If-None-Match`/`If-Modified-Since` from the last success (304 = unchanged);
-  a body over `max_size` fails. URLs are logged and labelled without userinfo and query.
+  a body over `max_size` fails (after decompression). URLs are logged and labelled
+  without userinfo and query; errors of the HTTP client are redacted the same way.
+- Cache: `<cache_dir>/lists/<sha256 of URL>.txt` plus `.json` with the validators
+  (directory 0700, files 0600), written to a temporary file, synced and renamed.
 - Startup: a file must load; a URL that cannot be fetched uses its cache file; neither →
   startup fails. Runtime: section 6.
 
@@ -409,16 +445,20 @@ Admin listener (`admin.listen`; with `admin.token` every endpoint except `/healt
 `Authorization: Bearer <token>`, compared in constant time):
 - `GET /health`: as above.
 - `GET /metrics`: Prometheus text format.
-- `POST /check`: JSON `{ip, host, path, method, headers, route}` (body ≤ 64 KiB) →
-  `{allowed, route, rule, reason, country, region, city, asn}`; the same evaluation as
-  `/verify` without peer check and header parsing; no decision log line.
-- `GET /debug/state`: routes with their flattened rules, lists with IPv4/IPv6 sizes
-  (`Size4`/`Size6`, never by iterating) and per-source status (last success, last error,
-  ETag), GeoIP databases (type, build date, networks), last reload (time, trigger,
-  result, error), pending restart fields. Never secrets: header values and tokens are
-  shown as `***`.
+- `POST /check`: JSON `{ip, host, path, method, headers, route}` (body ≤ 64 KiB,
+  unknown fields refused; path default `/`, method `GET`) →
+  `{allowed, reason, route, rule, geo: {country, region, city, asn}}`; the same
+  normalisation and evaluation as `/verify` without peer check; no decision log line.
+- `GET /debug/state`: configuration files, routes with their flattened rules, lists with
+  IPv4/IPv6 sizes (`Size4`/`Size6`, never by iterating) and per-source status (up,
+  entries, last success, last error, error count), GeoIP databases (type, path, build
+  date, networks), last reload (time, trigger, result, error), pending restart fields.
+  It contains no secrets: no tokens, no header values, URLs without userinfo and query.
 - `POST /reload`: runs the reload pipeline now and returns its result (200 or 500 with
-  the error).
+  the error); every URL source is also asked to refetch, and its new data is applied when
+  it arrives.
+- Startup warns when `admin.listen` is not a loopback address and `admin.token` is
+  empty.
 
 ### Responses and errors
 - Every condition that prevents a safe decision is a deny with `deny_status`, never a 5xx
@@ -435,14 +475,18 @@ Admin listener (`admin.listen`; with `admin.token` every endpoint except `/healt
   `reason`, `route`, `rule`, `ip`, `host`, `path`, `method`, and `country` when known.
   Header values are never logged.
 - `log.ip`: `full` (default), `truncate` (IPv4 to /24, IPv6 to /48), `none` (field
-  omitted). Applies to every log line with a client IP and to `/debug/state`; not to
-  `/check` responses (the caller sent the IP).
+  omitted). Applies to every log line with a client IP (decision log, untrusted peer).
+- Warnings about single requests (untrusted peer, unknown route) are sampled (5 per
+  minute), so a client hammering the public port cannot flood the log; the metrics count
+  every request.
 
 ### Metrics
 Own registry (never `prometheus.DefaultRegisterer`), Go and process collectors included.
-Counters on the request path are pre-bound children (`WithLabelValues` once per snapshot,
-or per country on first use), so a request does map-free atomic adds only. Series of
-removed routes, rules, lists and sources are deleted after a reload.
+Route and rule counters are bound once per state, request and country counters on first
+use (so only combinations that occurred appear); recording a decision is a few atomic
+adds without allocation (about 35 ns). Series of removed routes and rules are deleted
+after a reload; list, source and GeoIP series come from the current state at scrape
+time.
 
 | Metric | Labels | Meaning |
 |---|---|---|
@@ -490,9 +534,11 @@ removed routes, rules, lists and sources are deleted after a reload.
   not written), evaluates one request from flags (`--ip` required; `--host`, `--path`
   default `/`, `--method` default `GET`, repeated `--header K=V`, `--route`) and prints
   the decision. Exit 0 allowed, 2 denied, 1 error.
+- `gatekeeper healthcheck`: GET `/health` of the admin listener (a wildcard address is
+  reached on loopback), exit 0 when it answers 200; the image's `HEALTHCHECK`.
 - `gatekeeper version` (also `--version`, `-v`): build info.
-- `--log-format console|json` on every command; `gatekeeper` without a command prints
-  help and exits 1.
+- `--log-format console|json` on every command (messages before the configuration is
+  loaded); `gatekeeper` without a command prints help and exits 1.
 
 ---
 
@@ -544,6 +590,14 @@ removed routes, rules, lists and sources are deleted after a reload.
   conditions) is the config; mirroring it as `policy` settings would duplicate a dozen
   types for no gain. `config` has no logic dependencies, so the edge cannot create a
   cycle. All other packages follow the settings rule.
+- **URL sources over https only:** an allow list fetched over plain http could be
+  rewritten in transit to let anyone in.
+- **Strict path normalisation:** the proxy forwards the raw URI and the backend decodes
+  it its own way; any form two backends could read differently (backslashes, double
+  encoding, `;` parameters) is either normalised conservatively or denied, never
+  matched against a less restrictive route.
+- **Aggregated list tables:** merging overlapping and adjacent prefixes keeps the
+  coverage and saves memory; the metric counts prefixes, not input lines.
 - **No decision headers in responses:** proxies pass deny responses to the client;
   rule names would leak the policy. Debug information is on the admin listener.
 - **Deny with `deny_status`, also for internal errors:** a 5xx from an auth service is
@@ -566,8 +620,8 @@ Design decisions that are not obvious from the code go here, not into long code 
 
 ```go
 // Declared in package api, next to the handler that calls it.
-type Decider interface {
-    Current() *policy.Snapshot
+type StateSource interface {
+    Current() *State
 }
 ```
 
@@ -576,36 +630,31 @@ type Decider interface {
   names concrete types and creates them through `Create*` factory functions.
 
 ```go
-func CreateSource(s config.ListSource, d iplist.Deps) (iplist.Source, error) {
-    switch {
-    case s.File != "":
-        return iplist.NewFileSource(iplist.FileSettings{Path: s.File, MaxSize: s.MaxSize}, d)
-    case s.URL != "":
-        return iplist.NewURLSource(iplist.URLSettings{URL: s.URL /* … */}, d)
-    default:
-        return nil, fmt.Errorf("%w: list source", ErrUnknownType)
-    }
-}
+// internal/app: the registry gets its concrete HTTP client, clock and logger here.
+a.lists, err = iplist.NewRegistry(iplist.Settings{CacheDir: a.running.CacheDir},
+    iplist.Deps{Client: iplist.NewClient(), Clock: a.clock, Log: a.component("iplist")})
 ```
+
+- Configuration types are mapped onto the other packages' settings in
+  `internal/app/convert.go` (`listSpecs`, `requestSettings`, `logSettings`, …).
 
 ### 9.3 Required dependencies (MUST)
 - All dependencies are **required**. The constructor validates them once and returns a
   typed error naming the missing field. A nil dependency is a wiring bug and fails at
   startup, never as a nil-pointer panic later.
 - No optional components hidden behind `if x != nil` checks. A feature that can be
-  switched off is a separate component (e.g. a `geoip.Empty` lookup when no database is
-  configured).
+  switched off is a separate component, or data that may be absent: `geoip.Data` with
+  no database answers every lookup with `ok == false`.
 - Missing **data** (no GeoIP entry for an IP) is normal and returns an explicit answer
   (`ok == false`), not a panic and not a generic error.
 
 ```go
 var ErrMissingDependency = errors.New("iplist: missing dependency")
 
-func NewURLSource(s URLSettings, d Deps) (*URLSource, error) {
+func NewRegistry(s Settings, d Deps) (*Registry, error) {
     if err := util.RequireAll(ErrMissingDependency,
         util.Requirement{Name: "Client", OK: d.Client != nil},
         util.Requirement{Name: "Clock", OK: d.Clock != nil},
-        util.Requirement{Name: "URL", OK: s.URL != ""},
     ); err != nil {
         return nil, err // *util.DependencyError naming the field, wrapping the sentinel
     }
@@ -729,8 +778,8 @@ Allowed package-level variables: `Err…` sentinels, and build info set by the l
 - Table-driven tests with named cases; `t.Parallel()` where there is no shared state.
 - Unit tests use no network, no real clock and no sleeps: `httptest` servers for URL
   sources, a fake `Clock`, mocks, `t.TempDir()` for files. GeoIP tests use small MaxMind
-  DB files written by the test (`maxmind/mmdbwriter` in tests only) or committed under
-  `testdata/`, never a real GeoLite2 file.
+  DB files written by `geoip/geoiptest` (mmdbwriter, used by tests only), never a real
+  GeoLite2 file.
 - Security behaviour has explicit regression tests: every case in section 7 "Request
   handling" (spoofed `X-Forwarded-For`, untrusted peer, query string, `..`, `%2e%2e`,
   `//`, host case and port, missing headers), route selection ties and fallbacks, a
@@ -759,7 +808,7 @@ Allowed package-level variables: `Err…` sentinels, and build info set by the l
 | `.github/workflows/checks.yml` | on push to main, PRs and `workflow_call`: tidy check, build, race tests, deadcode, govulncheck, mock drift, golangci-lint; a `gate` job skips them on a push to main that is a PR's merge commit (15.5); `concurrency` cancels superseded PR runs only |
 | `.github/workflows/release.yml` | on `vX.Y.Z` / `vX.Y.Z-*` tags: a `guard` job verifies the exact tag format and that the tag is on `main`, then reuses `checks.yml` (granted `pull-requests: read` for the gate); `concurrency` runs one release per tag, never cancelled |
 | `.goreleaser.yaml` | `go mod verify` only (never rewrites), `-trimpath`, reproducible (`CommitDate`), `goamd64: v1`, grouped changelog, archives, multi-arch image to ghcr.io |
-| `Dockerfile` / `Dockerfile.goreleaser` | `scratch` runtime with CA certs + tzdata, pinned base images, non-root user, `/etc/gatekeeper` and `/var/lib/gatekeeper` as the expected mounts |
+| `Dockerfile` / `Dockerfile.goreleaser` | `scratch` runtime with CA certs + tzdata, pinned base images, user 65532, `/etc/gatekeeper` (config) and `/var/lib/gatekeeper` (cache, owned by 65532) as the expected mounts, `HEALTHCHECK` with `gatekeeper healthcheck` |
 | `.dockerignore`, `.gitignore` | never send or commit local config, data, logs or build output |
 | `renovate.json` | fitted to the project (below), semantic commits, grouped by manager |
 
@@ -925,46 +974,30 @@ change keeps its own branch and merge commit:
 ```
 
 ### Adding a matcher
-1. Config: the key in the condition type, its validation (non-empty values, format,
-   required GeoIP database) with field paths, and a commented example in
-   `example/policies/routes.yaml`.
-2. `policy`: a struct implementing the matcher interface, built by the compiler from the
-   config value; all parsing and lookups prepared at compile time, nothing allocated in
-   `match`.
-3. Tests: compile errors, match/no-match table, zero-alloc test, a case in the
-   benchmark.
+1. Config: the key in `config.Condition`, its validation (non-empty values, format,
+   required GeoIP database) with field paths in `validate_condition.go`, and a commented
+   example in `example/policies/routes.yaml`.
+2. `policy`: a `kind…` constant and its `case` in `node.match` (`match.go`), and the
+   compile step in `compile.go`/`compile_geo.go` that prepares everything (parsing,
+   lookups, sets); `match` reads only the node and the evaluation context and allocates
+   nothing.
+3. Tests: validation errors, a match/no-match case in `policy_test.go`, the zero-alloc
+   test (`TestEvaluate_NoAllocations`), a case in the benchmark.
 4. Section 7 (conditions list) and README.
 
 ### Adding a list source type
-1. Config: the key in `ListSource`, exactly one source key per entry, validation.
-2. `iplist`: a source implementing the `Source` interface (load or fetch, size limit,
-   errors with context); for remote types the refresher, cache and conditional requests
-   as for `url`.
-3. `app`: a `case` in `CreateSource`. Nothing else may reference the new type.
+1. Config: the key in `config.ListSource`, exactly one source key per entry, validation.
+2. `iplist`: load or fetch it (size limit, errors with context) and dispatch to it in
+   `Registry.source`; a remote type gets a refresher, the cache and conditional requests
+   like `url`.
+3. `app`: map it in `listSpecs`. Nothing else may reference the new type.
 4. Section 7, `example/policies/lists.yaml`, README; tests with `httptest`/`t.TempDir()`.
 
 ---
 
 ## 17. Migration Backlog
 
-The code predates this file and is being rewritten to it on `refactor/rewrite`. Items in
-suggested order; each is its own commit or local branch merged into the rewrite branch.
-Update this list when an item is done.
+Known gaps between the code and the rules above, in suggested order. Each item is its own
+`refactor/…` or `fix/…` branch; update this list when an item is done.
 
-1. Tooling: `.golangci.yml`, `scripts/pre-commit.sh`, `Makefile`, `checks.yml`,
-   `release.yml`, `.goreleaser.yaml` (image enabled), `renovate.json`, `.mockery.yaml`,
-   `tool` directives, Dockerfiles.
-2. `util` (RequireAll, Clock, clocktest), `logging` (no global logger, append-mode file
-   with rotation, IP anonymiser).
-3. `config`: the format of section 7 (strict YAML v4, `${VAR}`, sources, validation with
-   field paths, restart-only diff); remove viper and `configs/`.
-4. `iplist`: parser, file and URL sources, cache, refreshers; `Insert`-built tables.
-5. `geoip`: Country, City, ASN tables.
-6. `policy`: route index, rules, matchers, snapshot, zero-alloc test, benchmarks.
-7. `api`: request normalisation and trusted proxies, public and admin servers, stdlib
-   router (remove chi), middleware.
-8. `metrics`: registry and collectors of section 7.
-9. `watch` and the reloader in `app`; lifecycle with `signal.NotifyContext`, errgroup and
-   the shutdown deadline.
-10. `cmd`: serve, validate, check, version.
-11. README rewritten for the new config, proxy setup for Traefik, nginx and Caddy.
+1. Repository rulesets (section 15.5): create them with the job names of `checks.yml`.
