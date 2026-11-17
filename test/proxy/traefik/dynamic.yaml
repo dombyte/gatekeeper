@@ -1,0 +1,22 @@
+# Traefik routers: /open/ without auth, /app/ with gatekeeper (README "Traefik").
+http:
+  middlewares:
+    gatekeeper:
+      forwardAuth:
+        address: http://gatekeeper:8080/verify
+        trustForwardHeader: true
+  routers:
+    open:
+      entryPoints: [web]
+      rule: PathPrefix(`/open/`)
+      service: backend
+    app:
+      entryPoints: [web]
+      rule: PathPrefix(`/app/`)
+      middlewares: [gatekeeper]
+      service: backend
+  services:
+    backend:
+      loadBalancer:
+        servers:
+          - url: http://backend:80

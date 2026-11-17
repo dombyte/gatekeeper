@@ -36,6 +36,32 @@ type Report struct {
 	GeoIP []geoip.Info
 	// Warnings are problems that do not make the configuration invalid.
 	Warnings []string
+	// unfetched: URL sources were not fetched (Validate).
+	unfetched bool
+}
+
+// Sources describes the sources of a list for output: file paths, and URLs without user
+// info and query (they may hold credentials) marked "not checked" when they were not
+// fetched.
+func (r *Report) Sources(list string) []string {
+	var out []string
+	for _, l := range r.Config.Lists {
+		if l.Name != list {
+			continue
+		}
+		for _, s := range l.Sources {
+			if s.URL == "" {
+				out = append(out, s.File)
+				continue
+			}
+			loc := iplist.Redact(s.URL)
+			if r.unfetched {
+				loc += " (not checked)"
+			}
+			out = append(out, loc)
+		}
+	}
+	return out
 }
 
 // Validate loads the configuration, parses the local list files, loads the GeoIP files
@@ -45,7 +71,12 @@ func Validate(opts Options) (*Report, error) {
 	if err != nil {
 		return nil, err
 	}
-	return build(context.Background(), cfg, iplist.Settings{NoRefresh: true}, false)
+	r, err := build(context.Background(), cfg, iplist.Settings{NoRefresh: true}, false)
+	if err != nil {
+		return nil, err
+	}
+	r.unfetched = true
+	return r, nil
 }
 
 // Check loads everything like serve (URL sources are fetched; their cache is read but

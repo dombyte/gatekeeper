@@ -6,3 +6,4 @@ data/
 dist/
 *.log
 gatekeeper
+test/proxy/bin/

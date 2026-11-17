@@ -73,11 +73,8 @@ func printReport(w io.Writer, r *app.Report) error {
 func printLists(p *printer, r *app.Report) {
 	p.printf("\nLIST\tIPV4\tIPV6\tSOURCES\n")
 	for _, l := range r.Config.Lists {
-		sources := make([]string, 0, len(l.Sources))
-		for _, s := range l.Sources {
-			sources = append(sources, s.File+s.URL)
-		}
 		built := r.Lists[l.Name]
+		sources := r.Sources(l.Name)
 		p.printf("%s\t%d\t%d\t%s\n", l.Name, built.Table.Size4(), built.Table.Size6(),
 			strings.Join(sources, ", "))
 	}

@@ -1,0 +1,11 @@
+# Traefik static configuration.
+entryPoints:
+  web:
+    address: ":80"
+    forwardedHeaders:
+      insecure: true # the test client plays the edge and sets X-Forwarded-For
+providers:
+  file:
+    filename: /etc/traefik/dynamic.yaml
+log:
+  level: ERROR

@@ -33,3 +33,20 @@ check:
 .PHONY: bench
 bench:
 	go test -run '^$$' -bench . -benchmem ./internal/policy/ ./internal/api/
+
+# End-to-end tests of the binary: real processes, real HTTP, race detector (not part of
+# check; CI runs them in the e2e job).
+.PHONY: e2e
+e2e:
+	go test -tags e2e -count=1 ./test/e2e/
+
+# End-to-end through nginx, Traefik and Caddy (Docker Compose).
+.PHONY: e2e-proxy
+e2e-proxy:
+	test/proxy/run.sh
+
+# Full benchmark: micro-benchmarks, HTTP throughput and response times, proxies; writes
+# docs/benchmarks (results, charts, README.md).
+.PHONY: bench-full
+bench-full:
+	scripts/bench.sh

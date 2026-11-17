@@ -8,8 +8,9 @@ method and headers.
 - **First-match rules, deny by default:** a request selects one route by host and path;
   the route's rules are checked top to bottom and the first match decides. Nothing
   matched, no route, anything unclear: deny.
-- **Fast:** a decision takes 35–65 ns without allocation (100 routes, a 1 M-entry list);
-  the whole service handles about 400 000 requests/s on an 8-core machine.
+- **Fast:** a decision takes 40–65 ns without allocation (100 routes, a 1 M-entry list);
+  the service answers about 365 000 requests/s on 4 CPU cores, with a median response
+  time of 14 µs at 90 000 requests/s ([benchmarks](docs/benchmarks/README.md)).
 - **Hot reload:** the configuration, its source files, list files and GeoIP databases are
   watched; a change applies completely or not at all.
 - **IP lists** from files and HTTPS URLs (refreshed, cached on disk), stored in
@@ -128,9 +129,16 @@ http:
 ### nginx (`auth_request`)
 
 ```nginx
+upstream gatekeeper {
+    server    gatekeeper:8080;
+    keepalive 64;                    # reuse connections: one auth request per request
+}
+
 location = /_gatekeeper {
     internal;
-    proxy_pass              http://gatekeeper:8080/verify;
+    proxy_pass              http://gatekeeper/verify;
+    proxy_http_version      1.1;
+    proxy_set_header        Connection "";
     proxy_pass_request_body off;
     proxy_set_header        Content-Length "";
     proxy_set_header        X-Forwarded-For    $remote_addr;   # nginx is the edge
@@ -156,8 +164,27 @@ app.example.com {
 }
 ```
 
+Under high load (thousands of requests per second) Traefik's `forwardAuth` keeps only two
+idle connections to gatekeeper and opens a new one for most auth requests; nginx does the
+same after a deny. Allow the proxy to reuse `TIME_WAIT` ports, or it can run out of local
+ports: `sysctls: { net.ipv4.tcp_tw_reuse: 1 }` on its container (as in
+[`test/proxy/compose.yaml`](test/proxy/compose.yaml), measured in
+[docs/benchmarks](docs/benchmarks/README.md)).
+
 Behind a further proxy or CDN, add its addresses to `trusted_proxies` and to the trusted
 proxies of the reverse proxy itself.
+
+## Performance
+
+Every number, chart and the raw data are in [docs/benchmarks](docs/benchmarks/README.md):
+micro-benchmarks, throughput and response times over HTTP (open and closed loop), CPU
+and memory per request, decision log cost, reloads under load, the `GOGC` setting, and
+nginx, Traefik and Caddy with and without gatekeeper. `scripts/bench.sh` reproduces all
+of it on your machine (Go and Linux; Docker for the proxy part).
+
+For the lowest tail latency at high request rates, run gatekeeper with a larger `GOGC`
+(e.g. `GOGC=400`): at 275 000 requests/s it cut the p99 from 8.5 ms to 2.4 ms in
+exchange for about 75 MiB more heap.
 
 ## Endpoints
 
@@ -213,7 +240,8 @@ gatekeeper version
 ## Development
 
 The rules for code, tests, tooling and the Git workflow are in [AGENTS.md](AGENTS.md).
-`make check` runs every check CI runs.
+`make check` runs every check CI runs; `make e2e` and `make e2e-proxy` test the binary
+from the outside, directly and behind nginx, Traefik and Caddy.
 
 ## License
 

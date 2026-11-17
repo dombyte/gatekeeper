@@ -101,6 +101,16 @@
       "groupName": "Docker base images"
     },
     {
+      "description": "nginx, Traefik and Caddy of the end-to-end and benchmark setup (test/proxy/compose.yaml) in one PR",
+      "matchManagers": [
+        "docker-compose"
+      ],
+      "matchFileNames": [
+        "test/proxy/**"
+      ],
+      "groupName": "Test reverse proxies"
+    },
+    {
       "matchManagers": [
         "github-actions"
       ],

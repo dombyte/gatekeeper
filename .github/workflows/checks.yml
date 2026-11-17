@@ -89,3 +89,23 @@ jobs:
         with:
           version: v2.15.0
           args: --config .golangci.yml
+
+  # The binary from the outside (test/e2e) and behind real reverse proxies (test/proxy).
+  # Not a required check: Docker image pulls can fail for reasons outside the code.
+  e2e:
+    name: End-to-end
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Binary (real processes, race detector)
+        run: make e2e
+
+      - name: Through nginx, Traefik and Caddy
+        run: test/proxy/run.sh
