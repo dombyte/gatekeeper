@@ -47,6 +47,10 @@ func TestParse_Errors(t *testing.T) {
 		"bad prefix": {"10.0.0.0/33\n", 1 << 20, "line 1"},
 		"too large":  {"10.0.0.1\n10.0.0.2\n", 10, "exceeds max_size"},
 		"long line":  {strings.Repeat("1", maxLineLength+1), 1 << 20, "token too long"},
+		"quote cut": {
+			"<html>" + strings.Repeat("x", 1000), 1 << 20,
+			`"<html>` + strings.Repeat("x", maxQuoted-6) + `…" is no IP`,
+		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

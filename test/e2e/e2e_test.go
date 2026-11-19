@@ -76,9 +76,15 @@ func TestDecisions(t *testing.T) {
 		{"internal denied", get("198.18.0.1", "api.test", "/internal/x"), 403},
 		{"query is not part of the path", get("198.18.0.1", "api.test", "/internal?x=/ok"), 403},
 		{"query cannot fake a path", get("198.18.0.1", "api.test", "/ok?/internal"), 200},
-		{"dot-dot resolved", get("198.18.0.1", "api.test", "/x/../internal"), 403},
-		{"dot-dot out of internal", get("198.18.0.1", "api.test", "/internal/../x"), 200},
-		{"encoded dot-dot decoded once", get("198.18.0.1", "api.test", "/%2e%2e/internal"), 403},
+		{"dot-dot is a bad request", get("198.18.0.1", "api.test", "/x/../internal"), 403},
+		{"dot-dot out of internal", get("198.18.0.1", "api.test", "/internal/../x"), 403},
+		{"encoded dot-dot", get("198.18.0.1", "api.test", "/%2e%2e/internal"), 403},
+		{
+			"dot-dot hidden by a path parameter",
+			get("198.18.0.1", "api.test", "/internal/..;x/.."), 403,
+		},
+		{"raw fragment is a bad request", get("198.18.0.1", "api.test", "/ok#/../internal"), 403},
+		{"double-encoded letter", get("198.18.0.1", "api.test", "/%2569nternal"), 403},
 		{
 			"double encoding is a bad request",
 			get("198.18.0.1", "api.test", "/a/%252e%252e/x"), 403,

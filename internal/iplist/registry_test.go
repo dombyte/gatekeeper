@@ -274,10 +274,32 @@ func TestRegistry_RefresherAndMerge(t *testing.T) {
 	<-r.Updates()
 	assert.True(t, r.DataChanged())
 
-	// Removing the source stops its refresher.
+	// Removing the source stops its refresher, but only once the build is committed:
+	// until then a failed reload still needs it.
 	_, err = r.Build(context.Background(), specs[:0])
 	require.NoError(t, err)
+	assert.Len(t, r.urls, 1)
+	r.Commit()
 	assert.Empty(t, r.urls)
+}
+
+func TestRegistry_FailedBuildKeepsRunningSources(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewTLSServer(&feed{body: "203.0.113.0/24\n"})
+	t.Cleanup(srv.Close)
+	r := newRegistry(t, srv.Client(), &manualClock{}, Settings{})
+	url := SourceSpec{URL: srv.URL, MaxSize: 1 << 20, Refresh: time.Hour, Timeout: time.Second}
+	_, err := r.Build(context.Background(), []ListSpec{{Name: "a", Sources: []SourceSpec{url}}})
+	require.NoError(t, err)
+	r.Commit()
+
+	// The next build fails: nothing is pruned, and Commit keeps the last good usage.
+	_, err = r.Build(context.Background(), []ListSpec{{Name: "b", Sources: []SourceSpec{
+		{File: filepath.Join(t.TempDir(), "missing.txt"), MaxSize: 1},
+	}}})
+	require.Error(t, err)
+	r.Commit()
+	assert.Len(t, r.urls, 1)
 }
 
 func TestRetryDelay(t *testing.T) {
@@ -296,6 +318,27 @@ func TestCheckRedirect(t *testing.T) {
 	require.ErrorIs(t, checkRedirect(plain, nil), errDowngrade)
 	require.ErrorIs(t, checkRedirect(https, make([]*http.Request, 3)), errTooManyRedirects)
 	assert.NotNil(t, NewClient())
+}
+
+func TestCheckRedirect_OtherHostGetsNoSourceHeaders(t *testing.T) {
+	t.Parallel()
+	first, _ := http.NewRequest(http.MethodGet, "https://feed.test/l", http.NoBody)
+	header := func() http.Header {
+		return http.Header{
+			"X-Api-Key": {"secret"}, "User-Agent": {"gk"}, "If-None-Match": {`"1"`},
+		}
+	}
+	same, _ := http.NewRequest(http.MethodGet, "https://feed.test/other", http.NoBody)
+	same.Header = header()
+	require.NoError(t, checkRedirect(same, []*http.Request{first}))
+	assert.Equal(t, "secret", same.Header.Get("X-Api-Key"), "same host keeps the headers")
+
+	other, _ := http.NewRequest(http.MethodGet, "https://cdn.test/l", http.NoBody)
+	other.Header = header()
+	require.NoError(t, checkRedirect(other, []*http.Request{first}))
+	assert.Empty(t, other.Header.Get("X-Api-Key"))
+	assert.Equal(t, "gk", other.Header.Get("User-Agent"))
+	assert.Equal(t, `"1"`, other.Header.Get("If-None-Match"))
 }
 
 func TestRedact(t *testing.T) {

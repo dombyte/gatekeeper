@@ -2,6 +2,7 @@ package watch
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -125,10 +126,84 @@ func TestWatcher_SetReplacesPaths(t *testing.T) {
 	w, out := start(t, []Path{{Name: fa, Kind: KindList}})
 	w.Set([]Path{{Name: fb, Kind: KindList}, {Name: "/does/not/exist/x", Kind: KindList}})
 	w.mu.Lock()
-	assert.Equal(t, map[string]bool{b: true}, w.added)
+	assert.Equal(t, map[string]bool{b: true, filepath.Dir(b): true}, w.added)
 	w.mu.Unlock()
 	write(t, fb, "2")
 	waitFor(t, out, KindList)
+}
+
+func TestWatcher_ReplacedDirectory(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	lists := filepath.Join(root, "lists")
+	require.NoError(t, os.Mkdir(lists, 0o750))
+	file := filepath.Join(lists, "block.txt")
+	write(t, file, "1")
+	w, out := start(t, []Path{{Name: file, Kind: KindList}})
+	w.mu.Lock()
+	assert.True(t, w.added[root], "the parent is watched")
+	w.mu.Unlock()
+
+	// A deployment that swaps the directory: the watch must follow the new directory.
+	staged := filepath.Join(root, "lists.new")
+	require.NoError(t, os.Mkdir(staged, 0o750))
+	write(t, filepath.Join(staged, "block.txt"), "2")
+	require.NoError(t, os.Rename(lists, filepath.Join(root, "lists.old")))
+	require.NoError(t, os.Rename(staged, lists))
+	waitFor(t, out, KindList)
+	require.Eventually(t, func() bool {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		return w.added[lists]
+	}, 5*time.Second, 10*time.Millisecond)
+}
+
+func TestWatcher_ReplacedRelevant(t *testing.T) {
+	t.Parallel()
+	w, err := New(Deps{Clock: clocktest.New(time.Now()), Log: zerolog.Nop()}, time.Second)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = w.fs.Close() })
+	root := t.TempDir()
+	lists := filepath.Join(root, "lists")
+	require.NoError(t, os.Mkdir(lists, 0o750))
+	w.Set([]Path{{Name: filepath.Join(lists, "a.txt"), Kind: KindList}})
+
+	require.NoError(t, os.Rename(lists, filepath.Join(root, "old")))
+	assert.Equal(t, KindList, w.relevant(fsnotify.Event{Name: lists, Op: fsnotify.Rename}))
+	assert.False(t, w.added[lists], "a missing directory cannot be watched")
+
+	require.NoError(t, os.Mkdir(lists, 0o750))
+	assert.Equal(t, KindList, w.relevant(fsnotify.Event{Name: lists, Op: fsnotify.Create}))
+	assert.True(t, w.added[lists], "the new directory is watched")
+	assert.Zero(t, w.relevant(fsnotify.Event{Name: lists, Op: fsnotify.Write}))
+}
+
+func TestWatcher_SymlinkTarget(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	targetDir := filepath.Join(root, "shared")
+	require.NoError(t, os.Mkdir(targetDir, 0o750))
+	target := filepath.Join(targetDir, "block.txt")
+	write(t, target, "1")
+	link := filepath.Join(root, "conf", "block.txt")
+	require.NoError(t, os.Mkdir(filepath.Dir(link), 0o750))
+	require.NoError(t, os.Symlink(target, link))
+	_, out := start(t, []Path{{Name: link, Kind: KindList}})
+
+	write(t, target, "2")
+	waitFor(t, out, KindList)
+}
+
+func TestWatcher_OverflowReloadsEverything(t *testing.T) {
+	t.Parallel()
+	w, err := New(Deps{Clock: clocktest.New(time.Now()), Log: zerolog.Nop()}, time.Second)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = w.fs.Close() })
+	var b burst
+	w.failed(&b, errors.New("other"))
+	assert.Zero(t, b.pending)
+	w.failed(&b, fsnotify.ErrEventOverflow)
+	assert.Equal(t, allKinds, b.pending)
 }
 
 func TestKind(t *testing.T) {

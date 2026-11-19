@@ -197,7 +197,8 @@ Public listener (`server.listen`, default `:8080`):
 | `GET /health` | 200, or 503 while shutting down |
 
 Admin listener (`admin.listen`, default `127.0.0.1:9090`; with `admin.token` every endpoint
-except `/health` needs `Authorization: Bearer <token>`):
+except `/health` needs `Authorization: Bearer <token>`; without a token it answers only
+requests to an IP address, `localhost` or a name without dots such as `gatekeeper:9090`):
 
 | Endpoint | |
 |---|---|
@@ -229,11 +230,16 @@ gatekeeper version
 ## Security notes
 
 - Keep the admin listener on loopback or a private network, or set `admin.token`
-  (gatekeeper warns at startup otherwise).
+  (gatekeeper warns at startup otherwise). Without a token, the admin endpoints refuse
+  host names with dots (DNS rebinding from a browser): scrape by IP or container name,
+  or set a token. Cross-origin browser POSTs are always refused.
 - Remote lists must use `https://`; certificates are always verified.
-- Paths are normalised once (query, percent-decoding, `.`/`..`, `//`, `;params`); paths a
-  backend could read differently (backslashes, double encoding, control characters) are
-  denied. For case-insensitive backends set `request.lowercase_paths: true`.
+- Paths are normalised once (query, percent-decoding, `//`, `;params`); paths a backend
+  could read differently (`.`/`..` segments, a raw `#`, backslashes, double encoding,
+  control characters) and repeated host, URI or method headers are denied. For
+  case-insensitive backends set `request.lowercase_paths: true`; rule paths must then be
+  lowercase.
+- A redirect of a remote list to another host gets none of the source's `headers`.
 - Deny responses contain no route or rule names; use `/check` or the logs to debug.
 - `log.ip: truncate` stores only the /24 (IPv4) or /48 (IPv6) network of a client.
 

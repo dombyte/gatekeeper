@@ -128,12 +128,16 @@ func (p *Public) request(r *http.Request, st *State, named bool) (policy.Request
 	}
 	h, s := r.Header, st.Request
 	req := policy.Request{Header: h}
-	var valid [4]bool
+	var valid [7]bool
 	req.IP, valid[0] = clientIP(h[s.ClientIPHeader], st.TrustedProxies)
-	req.Path, valid[1] = normalizePath(first(h[s.URIHeader]), s.LowercasePaths)
-	req.Method, valid[2] = normalizeMethod(first(h[s.MethodHeader]))
-	req.Host, valid[3] = forwardedHost(first(h[s.HostHeader]), named)
-	if valid != [4]bool{true, true, true, true} {
+	uri, method, host := h[s.URIHeader], h[s.MethodHeader], h[s.HostHeader]
+	// Two values of a header that names one thing are ambiguous: the proxy and the
+	// backend could each use another one.
+	valid[1], valid[2], valid[3] = len(uri) <= 1, len(method) <= 1, len(host) <= 1
+	req.Path, valid[4] = normalizePath(first(uri), s.LowercasePaths)
+	req.Method, valid[5] = normalizeMethod(first(method))
+	req.Host, valid[6] = forwardedHost(first(host), named)
+	if valid != [7]bool{true, true, true, true, true, true, true} {
 		return req, policy.ReasonBadRequest
 	}
 	return req, policy.ReasonRule

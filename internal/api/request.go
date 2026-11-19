@@ -109,39 +109,46 @@ func invalidHostRune(r rune) bool {
 	}
 }
 
-// normalizePath turns the forwarded URI into the path that rules match: query and
-// fragment removed, percent-decoded once, path parameters (";x") removed, "." and ".."
-// resolved and repeated slashes collapsed. ok is false for anything a backend could read
-// differently: no leading slash, invalid encoding, control characters, backslashes and
-// encodings that survive one decoding (%2e, %2f, %5c). lower lowercases the result for
-// case-insensitive backends.
+// normalizePath turns the forwarded URI into the path that rules match: query removed,
+// percent-decoded once, path parameters (";x") removed and repeated slashes collapsed.
+// ok is false for anything a backend could read differently: no leading slash, a raw
+// '#', invalid encoding, control characters, backslashes, a percent-encoding left after
+// one decoding (double encoding) and "." or ".." segments (clients resolve them before
+// sending; a backend that does not would route the raw path elsewhere). lower lowercases
+// the result for case-insensitive backends.
 func normalizePath(raw string, lower bool) (string, bool) {
-	if i := strings.IndexAny(raw, "?#"); i >= 0 {
+	p, ok := cleanPath(raw)
+	if ok && lower {
+		p = strings.ToLower(p)
+	}
+	return p, ok
+}
+
+// cleanPath is normalizePath without lowercasing.
+func cleanPath(raw string) (string, bool) {
+	if i := strings.IndexByte(raw, '?'); i >= 0 {
 		raw = raw[:i]
 	}
-	if raw == "" || raw[0] != '/' {
+	if raw == "" || raw[0] != '/' || strings.IndexByte(raw, '#') >= 0 {
 		return "", false
 	}
 	p, ok := decodePath(raw)
 	if !ok {
 		return "", false
 	}
-	if strings.IndexByte(p, ';') >= 0 {
-		p = stripPathParams(p)
+	p = stripPathParams(p)
+	if hasDotSegment(p) {
+		return "", false
 	}
-	p = path.Clean(p)
-	if lower {
-		p = strings.ToLower(p)
-	}
-	return p, true
+	return path.Clean(p), true
 }
 
-// decodePath percent-decodes p once; ok is false for an invalid encoding, an encoded
-// delimiter left after decoding, a control character or a backslash.
+// decodePath percent-decodes p once; ok is false for an invalid encoding, an encoding
+// left after decoding, a control character or a backslash.
 func decodePath(p string) (string, bool) {
 	if strings.IndexByte(p, '%') >= 0 {
 		decoded, err := url.PathUnescape(p)
-		if err != nil || hasEncodedDelimiter(decoded) {
+		if err != nil || hasEscape(decoded) {
 			return "", false
 		}
 		p = decoded
@@ -149,12 +156,11 @@ func decodePath(p string) (string, bool) {
 	return p, !strings.ContainsFunc(p, invalidPathRune)
 }
 
-// hasEncodedDelimiter reports a percent-encoded dot, slash or backslash left after one
-// decoding (double encoding).
-func hasEncodedDelimiter(s string) bool {
-	for i := strings.IndexByte(s, '%'); i >= 0 && i+2 < len(s); {
-		switch strings.ToLower(s[i+1 : i+3]) {
-		case "2e", "2f", "5c":
+// hasEscape reports a percent-encoding ("%" and two hex digits) in s: left after one
+// decoding, a backend that decodes again would see another path.
+func hasEscape(s string) bool {
+	for i := strings.IndexByte(s, '%'); i >= 0; {
+		if i+2 < len(s) && isHex(s[i+1]) && isHex(s[i+2]) {
 			return true
 		}
 		next := strings.IndexByte(s[i+1:], '%')
@@ -166,6 +172,27 @@ func hasEncodedDelimiter(s string) bool {
 	return false
 }
 
+// isHex reports a hexadecimal digit.
+func isHex(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+}
+
+// hasDotSegment reports a "." or ".." segment in p.
+func hasDotSegment(p string) bool {
+	for p != "" {
+		seg := p
+		if i := strings.IndexByte(p, '/'); i >= 0 {
+			seg, p = p[:i], p[i+1:]
+		} else {
+			p = ""
+		}
+		if seg == "." || seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
 // invalidPathRune reports control characters and backslashes (some backends treat a
 // backslash as a slash).
 func invalidPathRune(r rune) bool { return r < 0x20 || r == 0x7f || r == '\\' }
@@ -173,6 +200,9 @@ func invalidPathRune(r rune) bool { return r < 0x20 || r == 0x7f || r == '\\' }
 // stripPathParams removes ";params" from every segment (/admin;x=1/y → /admin/y), as
 // servlet containers do before routing.
 func stripPathParams(p string) string {
+	if strings.IndexByte(p, ';') < 0 {
+		return p
+	}
 	var b strings.Builder
 	b.Grow(len(p))
 	for p != "" {

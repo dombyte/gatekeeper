@@ -84,16 +84,12 @@ func TestNormalizePath(t *testing.T) {
 		"/admin":                    "/admin",
 		"/admin/":                   "/admin",
 		"/admin?x=1":                "/admin",
-		"/admin#frag":               "/admin",
-		"/public/../admin":          "/admin",
-		"/public/%2e%2e/admin":      "/admin",
-		"/PUBLIC/%2E%2E/admin":      "/admin",
 		"//admin//users":            "/admin/users",
-		"/./admin":                  "/admin",
-		"/..":                       "/",
 		"/admin;jsessionid=1/users": "/admin/users",
-		"/public;/../admin":         "/admin",
 		"/admin;x":                  "/admin",
+		"/a..b/.c/..d":              "/a..b/.c/..d",
+		"/100%25":                   "/100%",
+		"/a%23b":                    "/a#b",
 		"/a%20b":                    "/a b",
 		"/caf%C3%A9":                "/café",
 		"/":                         "/",
@@ -105,6 +101,14 @@ func TestNormalizePath(t *testing.T) {
 	for _, in := range []string{
 		"", "admin", "http://evil/admin", "/a%zz", "/a%252e%252e/b", "/a%252F", "/a%255c",
 		"/public\\..\\admin", "/a%5Cb", "/a%00b", "/a\nb", "?x", "/a\x7f",
+		// Dot segments: a backend that does not resolve them routes the raw path.
+		"/public/../admin", "/public/%2e%2e/admin", "/PUBLIC/%2E%2E/admin", "/./admin",
+		"/..", "/admin/.", "/public;/../admin", "/admin/..;x/..", "/admin/users/..;/..;/..",
+		"/admin/%2e%2e;/..",
+		// A raw '#' is never sent by clients; a backend may read it as a path character.
+		"/admin#frag", "/public#/../admin",
+		// Any encoding left after one decoding.
+		"/%2561dmin", "/a%2541",
 	} {
 		_, ok := normalizePath(in, false)
 		assert.False(t, ok, "%q", in)

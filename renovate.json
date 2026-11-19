@@ -13,7 +13,8 @@
     ":enableVulnerabilityAlertsWithLabel('security')",
     ":rebaseStalePrs",
     "group:recommended",
-    ":semanticCommits"
+    ":semanticCommits",
+    "helpers:pinGitHubActionDigests"
   ],
   "labels": [
     "renovate"

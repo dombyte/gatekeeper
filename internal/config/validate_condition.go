@@ -20,6 +20,10 @@ func (v *validator) condition(file, path string, c *Condition) {
 	v.ipMatchers(file, path, c)
 	v.geoMatchers(file, path, c)
 	v.requestMatchers(file, path, c)
+	if c.Header != nil && len(c.Header) == 0 {
+		// An empty map adds no matcher: the condition would match every request.
+		v.addf(file, path+".header", "must not be empty")
+	}
 	for _, name := range sortedKeys(c.Header) {
 		v.headerName(file, path+".header", name)
 		v.headerMatch(file, joinPath(path+".header", name), c.Header[name])
@@ -100,15 +104,21 @@ func (v *validator) geoDatabases(file, path string, c *Condition) {
 func (v *validator) requestMatchers(file, path string, c *Condition) {
 	v.values(file, path+".method", c.Method, isMethod,
 		"no HTTP method (uppercase letters)")
-	isPath := func(p string) bool {
-		var probe validator
-		probe.pathValue("", "", p)
-		return len(probe.errs) == 0
-	}
-	v.values(file, path+".path", c.Path, isPath, "no path (must start with /, no ?#*%\\)")
-	v.values(file, path+".path_exact", c.PathExact, isPath,
-		"no path (must start with /, no ?#*%\\)")
+	v.pathValues(file, path+".path", c.Path, false)
+	v.pathValues(file, path+".path_exact", c.PathExact, true)
 	v.values(file, path+".path_regex", c.PathRegex, compiles, "no valid regular expression")
+}
+
+// pathValues reports an empty list and every path that could never match (pathProblem).
+func (v *validator) pathValues(file, path string, list StringList, exact bool) {
+	if list != nil && len(list) == 0 {
+		v.addf(file, path, "must not be empty")
+	}
+	for _, p := range list {
+		if problem := v.pathProblem(p, exact); problem != "" {
+			v.addf(file, path, "%q: no path that can match: %s", p, problem)
+		}
+	}
 }
 
 // headerMatch checks the match of one header.

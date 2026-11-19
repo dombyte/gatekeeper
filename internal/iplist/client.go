@@ -36,7 +36,9 @@ func NewClient() *http.Client {
 	return &http.Client{Transport: transport, CheckRedirect: checkRedirect}
 }
 
-// checkRedirect limits redirects and refuses a downgrade to plain http.
+// checkRedirect limits redirects and refuses a downgrade to plain http. A redirect to
+// another host gets none of the source's headers: net/http drops only Authorization
+// and Cookie, and a header such as an API key would reach the other host.
 func checkRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= maxRedirects {
 		return errTooManyRedirects
@@ -44,5 +46,23 @@ func checkRedirect(req *http.Request, via []*http.Request) error {
 	if req.URL.Scheme != "https" {
 		return errDowngrade
 	}
+	if len(via) > 0 && req.URL.Host != via[0].URL.Host {
+		for name := range req.Header {
+			if !keepOnRedirect(name) {
+				req.Header.Del(name)
+			}
+		}
+	}
 	return nil
+}
+
+// keepOnRedirect reports the headers sent to another host after a redirect: the ones
+// gatekeeper sets itself, never the source's configured headers.
+func keepOnRedirect(name string) bool {
+	switch name {
+	case "User-Agent", "If-None-Match", "If-Modified-Since":
+		return true
+	default:
+		return false
+	}
 }

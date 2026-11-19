@@ -7,10 +7,9 @@ on:
       - "v[0-9]+.[0-9]+.[0-9]+"
       - "v[0-9]+.[0-9]+.[0-9]+-*"
 
+# Write access only for the job that publishes; the checks run untrusted test code.
 permissions:
-  contents: write
-  packages: write # image on ghcr.io
-  pull-requests: read # checks.yml gate job
+  contents: read
 
 # One release per tag at a time; a re-pushed tag never races its previous run.
 concurrency:
@@ -22,6 +21,9 @@ jobs:
   checks:
     needs: guard
     uses: ./.github/workflows/checks.yml
+    permissions:
+      contents: read
+      pull-requests: read # checks.yml gate job
 
   guard:
     if: github.ref_type == 'tag'
@@ -53,6 +55,9 @@ jobs:
     needs:
       - guard
       - checks
+    permissions:
+      contents: write # GitHub release
+      packages: write # image on ghcr.io
     steps:
       - uses: actions/checkout@v7
         with:
