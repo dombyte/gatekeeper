@@ -159,9 +159,9 @@ func TestVerify(t *testing.T) {
 			403, policy.ReasonDefaultDeny, "",
 		},
 		{
-			"traversal to admin", "/verify", "127.0.0.1:1",
+			"traversal is a bad request", "/verify", "127.0.0.1:1",
 			fwd("198.51.100.1", "Admin.Test:443", "/public/%2e%2e/admin", "GET"),
-			403, policy.ReasonDefaultDeny, "",
+			403, policy.ReasonBadRequest, "",
 		},
 		{
 			"untrusted peer", "/verify", "203.0.113.9:1", fwd("192.0.2.5", "admin.test", "/admin", "GET"),
@@ -236,6 +236,43 @@ func TestVerify_DecisionLog(t *testing.T) {
 	assert.NotContains(t, lines[0], "X-Forwarded")
 }
 
+func TestVerify_DecisionLogTruncatesPath(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	p, _ := newPublicHandler(t, testState(t, &recorder{}), &buf)
+	long := "/admin/" + strings.Repeat("a", 4000)
+	p.ServeHTTP(httptest.NewRecorder(), forwarded("/verify", "127.0.0.1:1",
+		fwd("198.51.100.77", "admin.test", long, "GET")))
+	assert.Contains(t, buf.String(), `"path":"`+long[:256]+`"`)
+	assert.NotContains(t, buf.String(), long[:257])
+}
+
+func TestVerify_DuplicateForwardedHeaders(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"X-Forwarded-Host", "X-Forwarded-Uri", "X-Forwarded-Method"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rec := &recorder{}
+			p, _ := newPublicHandler(t, testState(t, rec), nil)
+			r := forwarded("/verify", "127.0.0.1:1", fwd("198.51.100.1", "x.test", "/", "GET"))
+			r.Header.Add(name, r.Header.Get(name))
+			w := httptest.NewRecorder()
+			p.ServeHTTP(w, r)
+			assert.Equal(t, http.StatusForbidden, w.Code)
+			_, d := rec.last()
+			assert.Equal(t, policy.ReasonBadRequest, d.Reason)
+		})
+	}
+	// Several client IP header lines are one list.
+	rec := &recorder{}
+	p, _ := newPublicHandler(t, testState(t, rec), nil)
+	r := forwarded("/verify", "127.0.0.1:1", fwd("198.51.100.1", "x.test", "/", "GET"))
+	r.Header.Add("X-Forwarded-For", "127.0.0.1")
+	w := httptest.NewRecorder()
+	p.ServeHTTP(w, r)
+	assert.Equal(t, http.StatusOK, w.Code)
+}
+
 func TestHealthAndShutdown(t *testing.T) {
 	t.Parallel()
 	p, stopping := newPublicHandler(t, testState(t, &recorder{}), nil)
@@ -306,12 +343,57 @@ func newAdminHandler(t *testing.T, token string, reloadErr error) *api.Admin {
 
 func adminDo(a *api.Admin, method, target, token, body string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, target, strings.NewReader(body))
+	r.Host = "127.0.0.1:9090"
 	if token != "" {
 		r.Header.Set("Authorization", "Bearer "+token)
 	}
 	w := httptest.NewRecorder()
 	a.ServeHTTP(w, r)
 	return w
+}
+
+func TestAdmin_HostWithoutToken(t *testing.T) {
+	t.Parallel()
+	do := func(a *api.Admin, host, path string) int {
+		r := httptest.NewRequest(http.MethodGet, path, http.NoBody)
+		r.Host = host
+		w := httptest.NewRecorder()
+		a.ServeHTTP(w, r)
+		return w.Code
+	}
+	open := newAdminHandler(t, "", nil)
+	for host, want := range map[string]int{
+		"127.0.0.1:9090": http.StatusOK, "[::1]:9090": http.StatusOK, "localhost:9090": http.StatusOK,
+		"LOCALHOST.": http.StatusOK, "gatekeeper:9090": http.StatusOK, "": http.StatusOK,
+		"rebind.attacker.example:9090": http.StatusForbidden,
+		"gatekeeper.monitoring.svc":    http.StatusForbidden,
+	} {
+		assert.Equal(t, want, do(open, host, "/metrics"), host)
+	}
+	assert.Equal(t, http.StatusOK, do(open, "probe.example", "/health"), "probes")
+	// With a token, the token protects the endpoints.
+	w := adminDo(newAdminHandler(t, "s3cret", nil), http.MethodGet, "/metrics", "s3cret", "")
+	assert.Equal(t, http.StatusOK, w.Code)
+	r := httptest.NewRequest(http.MethodGet, "/metrics", http.NoBody)
+	r.Host = "gatekeeper.monitoring.svc"
+	r.Header.Set("Authorization", "Bearer s3cret")
+	w = httptest.NewRecorder()
+	newAdminHandler(t, "s3cret", nil).ServeHTTP(w, r)
+	assert.Equal(t, http.StatusOK, w.Code)
+}
+
+func TestAdmin_CrossOriginPost(t *testing.T) {
+	t.Parallel()
+	a := newAdminHandler(t, "", nil)
+	r := httptest.NewRequest(http.MethodPost, "/reload", http.NoBody)
+	r.Host = "127.0.0.1:9090"
+	r.Header.Set("Sec-Fetch-Site", "cross-site")
+	r.Header.Set("Origin", "https://evil.example")
+	w := httptest.NewRecorder()
+	a.ServeHTTP(w, r)
+	assert.Equal(t, http.StatusForbidden, w.Code)
+	assert.Equal(t, http.StatusOK, adminDo(a, http.MethodPost, "/reload", "", "").Code,
+		"a request without browser headers (curl) passes")
 }
 
 func TestAdmin_Token(t *testing.T) {
@@ -340,6 +422,7 @@ func TestAdmin_Check(t *testing.T) {
 		w.Body.String())
 	for body, want := range map[string]string{
 		`{"ip":"x"}`:                      "ip: not an IP address",
+		`{"ip":"fe80::1%eth0"}`:           "ip: not an IP address",
 		`{"ip":"192.0.2.5","host":"a b"}`: "host: invalid",
 		`{"ip":"192.0.2.5","path":"x"}`:   "path: invalid",
 		`{"ip":"192.0.2.5","method":"1"}`: "method: invalid",

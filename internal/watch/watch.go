@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -68,8 +69,14 @@ type Watcher struct {
 	mu    sync.Mutex
 	files map[string]Kind // file → kind
 	dirs  map[string]Kind // source directory → kind of its YAML files
-	added map[string]bool // directories registered with fsnotify
+	// needed are the directories that hold watched paths. Their parents are watched too,
+	// so a directory replaced as a whole (renamed or recreated) is watched again.
+	needed map[string]bool
+	added  map[string]bool // directories registered with fsnotify
 }
+
+// allKinds is reported when events were lost: everything is loaded again.
+const allKinds = KindConfig | KindList | KindGeoIP
 
 // New returns a watcher that reports a burst of changes debounce after its last event.
 func New(d Deps, debounce time.Duration) (*Watcher, error) {
@@ -85,55 +92,89 @@ func New(d Deps, debounce time.Duration) (*Watcher, error) {
 	}
 	return &Watcher{
 		d: d, debounce: debounce, fs: fs, files: map[string]Kind{},
-		dirs: map[string]Kind{}, added: map[string]bool{},
+		dirs: map[string]Kind{}, needed: map[string]bool{}, added: map[string]bool{},
 	}, nil
 }
 
 // Set replaces the watched paths. Directories that cannot be watched are logged and
 // skipped; they are tried again on the next Set.
 func (w *Watcher) Set(paths []Path) {
-	files, dirs, need := targets(paths)
+	files, dirs, needed := targets(paths)
+	watched := withParents(needed)
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.files, w.dirs = files, dirs
+	w.files, w.dirs, w.needed = files, dirs, needed
 	for dir := range w.added {
-		if !need[dir] {
-			_ = w.fs.Remove(dir) //nolint:errcheck // the directory may be gone already
-			delete(w.added, dir)
+		if !watched[dir] {
+			w.remove(dir)
 		}
 	}
-	for dir := range need {
+	for dir := range watched {
 		w.add(dir)
 	}
 }
 
 // targets splits paths into files and source directories with their kinds, and the
-// directories to register.
-func targets(paths []Path) (files, dirs map[string]Kind, need map[string]bool) {
-	files, dirs, need = map[string]Kind{}, map[string]Kind{}, map[string]bool{}
+// directories that hold them. A file reached through a symbolic link is also watched at
+// its target: a change there produces events only in the target's directory.
+func targets(paths []Path) (files, dirs map[string]Kind, needed map[string]bool) {
+	files, dirs, needed = map[string]Kind{}, map[string]Kind{}, map[string]bool{}
 	for _, p := range paths {
 		name := filepath.Clean(p.Name)
 		if p.Dir {
 			dirs[name] |= p.Kind
-			need[name] = true
+			needed[name] = true
 			continue
 		}
-		files[name] |= p.Kind
-		need[filepath.Dir(name)] = true
+		for _, f := range withTarget(name) {
+			files[f] |= p.Kind
+			needed[filepath.Dir(f)] = true
+		}
 	}
-	return files, dirs, need
+	return files, dirs, needed
 }
 
-// add registers dir with fsnotify unless it already is; w.mu is held.
+// withTarget returns name and, when it resolves to another path through symbolic links,
+// that path.
+func withTarget(name string) []string {
+	target, err := filepath.EvalSymlinks(name)
+	if err != nil || target == name {
+		return []string{name}
+	}
+	return []string{name, target}
+}
+
+// withParents returns dirs and their parent directories.
+func withParents(dirs map[string]bool) map[string]bool {
+	out := make(map[string]bool, 2*len(dirs)) //nolint:mnd // each directory and its parent
+	for dir := range dirs {
+		out[dir] = true
+		out[filepath.Dir(dir)] = true
+	}
+	return out
+}
+
+// add registers dir with fsnotify unless it already is; w.mu is held. A missing
+// directory is no warning: it is added when it appears (its parent is watched).
 func (w *Watcher) add(dir string) {
 	if w.added[dir] {
 		return
 	}
 	if err := w.fs.Add(dir); err != nil {
-		w.d.Log.Warn().Str("dir", dir).Err(err).Msg("cannot watch directory")
+		ev := w.d.Log.Warn()
+		if errors.Is(err, fs.ErrNotExist) {
+			ev = w.d.Log.Debug()
+		}
+		ev.Str("dir", dir).Err(err).Msg("cannot watch directory")
 		return
 	}
 	w.added[dir] = true
+}
+
+// remove unregisters dir; w.mu is held.
+func (w *Watcher) remove(dir string) {
+	_ = w.fs.Remove(dir) //nolint:errcheck // the watch is gone already when dir was removed
+	delete(w.added, dir)
 }
 
 // burst collects the events of one burst until it is delivered.
@@ -166,7 +207,7 @@ func (w *Watcher) step(ctx context.Context, b *burst, out chan<- Kind) bool {
 		return ok
 	case err, ok := <-w.fs.Errors:
 		if ok {
-			w.d.Log.Warn().Err(err).Msg("file watcher error")
+			w.failed(b, err)
 		}
 		return ok
 	case <-b.timer:
@@ -175,12 +216,24 @@ func (w *Watcher) step(ctx context.Context, b *burst, out chan<- Kind) bool {
 	}
 }
 
-// event adds a relevant event to the burst and starts its timer.
+// event adds a relevant event to the burst.
 func (w *Watcher) event(b *burst, ev fsnotify.Event) {
-	k := w.relevant(ev)
-	if k == 0 {
-		return
+	if k := w.relevant(ev); k != 0 {
+		w.mark(b, k)
 	}
+}
+
+// failed logs a watcher error. Lost events (a full kernel queue) may hide any change,
+// so everything is loaded again.
+func (w *Watcher) failed(b *burst, err error) {
+	w.d.Log.Warn().Err(err).Msg("file watcher error")
+	if errors.Is(err, fsnotify.ErrEventOverflow) {
+		w.mark(b, allKinds)
+	}
+}
+
+// mark adds k to the burst and starts its timer.
+func (w *Watcher) mark(b *burst, k Kind) {
 	b.pending |= k
 	b.last = w.d.Clock.Now()
 	if b.timer == nil {
@@ -204,19 +257,39 @@ func (w *Watcher) fire(b *burst, out chan<- Kind) {
 	}
 }
 
-// relevant returns the kinds an event concerns: a watched file, a YAML file in a source
-// directory, or a Kubernetes "..data" swap in a directory with watched files.
+// relevant returns the kinds an event concerns: a watched file, a replaced directory
+// with watched paths, a YAML file in a source directory, or a Kubernetes "..data" swap
+// in a directory with watched files.
 func (w *Watcher) relevant(ev fsnotify.Event) Kind {
 	if ev.Op == fsnotify.Chmod {
 		return 0
 	}
 	name := filepath.Clean(ev.Name)
-	dir, base := filepath.Dir(name), filepath.Base(name)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if k, ok := w.files[name]; ok {
 		return k
 	}
+	if w.needed[name] {
+		return w.replaced(name, ev.Op)
+	}
+	return w.inDir(filepath.Dir(name), filepath.Base(name))
+}
+
+// replaced handles an event for a directory with watched paths: when it was created,
+// removed or renamed, the directory at that path is watched again and its paths count
+// as changed. w.mu is held.
+func (w *Watcher) replaced(dir string, op fsnotify.Op) Kind {
+	if !op.Has(fsnotify.Create | fsnotify.Remove | fsnotify.Rename) {
+		return 0
+	}
+	w.remove(dir)
+	w.add(dir)
+	return w.kindsIn(dir)
+}
+
+// inDir returns the kinds an event for base in dir concerns; w.mu is held.
+func (w *Watcher) inDir(dir, base string) Kind {
 	k := Kind(0)
 	if dk, ok := w.dirs[dir]; ok && isYAML(base) {
 		k |= dk

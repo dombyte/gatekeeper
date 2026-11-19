@@ -19,6 +19,10 @@ import (
 // maxLineLength bounds one line of list text.
 const maxLineLength = 64 << 10
 
+// maxQuoted bounds a line quoted in an error: the data may be anything a remote server
+// sent (an HTML page), and the error is logged on every retry and shown in /debug/state.
+const maxQuoted = 64
+
 var (
 	// ErrTooLarge is returned for list data over the source's max_size.
 	ErrTooLarge = errors.New("iplist: list data exceeds max_size")
@@ -68,6 +72,9 @@ func parseLine(b []byte) (netip.Prefix, bool, error) {
 	s := string(b)
 	p, err := util.ParsePrefix(s)
 	if err != nil {
+		if len(s) > maxQuoted {
+			s = s[:maxQuoted] + "…"
+		}
 		return netip.Prefix{}, false, fmt.Errorf("%q is no IP address or CIDR range", s)
 	}
 	return p, true, nil

@@ -15,6 +15,10 @@ const (
 	truncateBits6 = 48
 )
 
+// maxLogPath bounds the path in a log line: a client controls it, and every deny is
+// logged.
+const maxLogPath = 256
+
 // logDecision writes the decision log line when st's mode asks for it. Header values
 // are never logged.
 func logDecision(log zerolog.Logger, st *State, d policy.Decision, req *policy.Request) {
@@ -29,7 +33,16 @@ func logDecision(log zerolog.Logger, st *State, d policy.Decision, req *policy.R
 	if d.Country != 0 {
 		ev = ev.Str("country", util.UnpackCountry(d.Country))
 	}
-	ev.Str("host", req.Host).Str("path", req.Path).Str("method", req.Method).Msg("decision")
+	ev.Str("host", req.Host).Str("path", truncate(req.Path, maxLogPath)).
+		Str("method", req.Method).Msg("decision")
+}
+
+// truncate returns at most the first n bytes of s.
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
 }
 
 // withMatch adds the route and rule of d, when there are any.

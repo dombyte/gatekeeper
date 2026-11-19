@@ -111,6 +111,7 @@ func (a *App) apply(ctx context.Context, trigger string, cfg *config.Config) err
 		Recorder: a.metrics.Bind(snap, geo.HasCountry()),
 	})
 	a.cfg = cfg
+	a.lists.Commit()
 	a.watcher.Set(watchPaths(cfg))
 	a.published(trigger, cfg, snap, lists, geo.Infos())
 	return nil

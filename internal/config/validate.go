@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	pathpkg "path"
 	"slices"
 	"strings"
 	"time"
@@ -252,7 +253,9 @@ func (v *validator) paths(file, path string, paths StringList) StringList {
 	}
 	out := make(StringList, 0, len(paths))
 	for _, p := range paths {
-		v.pathValue(file, path, p)
+		if problem := v.pathProblem(p, false); problem != "" {
+			v.addf(file, path, "%q %s", p, problem)
+		}
 		if p != "/" {
 			p = strings.TrimRight(p, "/")
 		}
@@ -261,11 +264,29 @@ func (v *validator) paths(file, path string, paths StringList) StringList {
 	return out
 }
 
-// pathValue checks one path written in the configuration.
-func (v *validator) pathValue(file, path, p string) {
-	if !strings.HasPrefix(p, "/") || strings.ContainsAny(p, "?#*\\%") {
-		v.addf(file, path, "%q must start with / and contain no ?, #, *, %%, \\", p)
+// pathProblem says why the path p written in the configuration could never match a
+// request path, or "". Request paths are normalised (no query, parameters, empty, "."
+// or ".." segments, no trailing slash) and, with request.lowercase_paths, lowercase; a
+// rule path in another form would never match. Prefixes MAY end with a slash (it is
+// removed), exact paths not.
+func (v *validator) pathProblem(p string, exact bool) string {
+	switch {
+	case !strings.HasPrefix(p, "/") || strings.ContainsAny(p, "?#*\\%;"):
+		return "must start with / and contain no ?, #, *, %, \\ or ;"
+	case !isCleanPath(p, exact):
+		return "is not a normalised path (no //, . or .. segments, no trailing slash): " +
+			"it would never match"
+	case v.cfg.Request.LowercasePaths && strings.ToLower(p) != p:
+		return "must be lowercase: request.lowercase_paths lowercases request paths"
 	}
+	return ""
+}
+
+// isCleanPath reports whether p is unchanged by path.Clean; a prefix (not exact) MAY
+// also end with one slash.
+func isCleanPath(p string, exact bool) bool {
+	clean := pathpkg.Clean(p)
+	return clean == p || !exact && clean+"/" == p
 }
 
 // rules checks a list of rules.

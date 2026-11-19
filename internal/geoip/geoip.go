@@ -204,10 +204,16 @@ func LoadASN(path string) (*ASNDB, error) {
 	return db, checkNetworks(db.info)
 }
 
-// build opens the database at path, checks its type and calls insert for every network
+// build reads the database at path, checks its type and calls insert for every network
 // with data. Records shared by many networks are decoded once (cache by data offset).
+// The file is read into memory, not mapped: an updater that rewrites it in place would
+// crash a mapping process (SIGBUS) or feed it half-written data.
 func build(path, kind string, insert func(maxminddb.Result, offsetCache) error) (Info, error) {
-	r, err := maxminddb.Open(path)
+	data, err := os.ReadFile(path) // #nosec G304 -- GeoIP files are chosen by the operator
+	if err != nil {
+		return Info{}, fmt.Errorf("geoip: read %s: %w", path, err)
+	}
+	r, err := maxminddb.OpenBytes(data)
 	if err != nil {
 		return Info{}, fmt.Errorf("geoip: open %s: %w", path, err)
 	}

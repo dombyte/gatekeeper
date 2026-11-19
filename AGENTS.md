@@ -241,8 +241,9 @@ gatekeeper has no database. What exists at runtime, and who writes it:
   result over a channel.
 - **Cache files** (`<cache_dir>/lists/<sha256 of URL>.txt`): written only by the
   refresher of that URL, to a temporary file, synced and renamed.
-- **GeoIP tables**: built by `geoip` when the reloader asks for it; the reader is closed
-  after the build, nothing stays mapped.
+- **GeoIP tables**: built by `geoip` when the reloader asks for it, from the file read
+  into memory (never mapped: an updater rewriting it in place would crash the process);
+  the data is released after the build.
 - **Metrics**: counters are written by request handlers (bound per state, section 7);
   the state gauges (lists, sources, GeoIP, routes) are a `metrics.State` replaced by the
   reloader and read at scrape time.
@@ -281,6 +282,8 @@ gatekeeper is a **long-running** process.
      by its `timeout`, cache as fallback); without data the reload fails.
   4. GeoIP: a database whose path or file changed is rebuilt (about 1 s for a City file).
   5. Compile the snapshot, swap the pointer, update the gauges, log one info line.
+  6. Commit the lists: only now are sources the new configuration no longer uses
+     dropped and their refreshers stopped (a failed reload still needs them).
 - Any failing step fails the whole reload: the old snapshot stays, the failure is logged
   once and counted (`gatekeeper_reloads_total{result="failure"}`,
   `gatekeeper_last_reload_successful` = 0).
@@ -334,7 +337,10 @@ gatekeeper is a **long-running** process.
   reference exists; no `use` cycle (reported as `a → b → a`); every route has at least
   one rule; no two routes share a host + path; every matcher has a non-empty value list
   and no empty value (an unset `${VAR:-}` in `equals` would otherwise match an empty
-  header);
+  header), and `header` is not an empty map (it would match every request); route paths,
+  `path` and `path_exact` are in the form request paths are matched in (start with `/`,
+  no `?#*%\;`, no empty, `.` or `..` segment, no trailing slash in `path_exact`,
+  lowercase with `request.lowercase_paths`), as any other form would never match;
   country codes are two uppercase letters, regions `CC-XXX`; regexes compile; `country`
   needs `geoip.country` or `geoip.city`, `region`/`city` need `geoip.city`, `asn` needs
   `geoip.asn`; `allow_status` 2xx and `deny_status` 4xx/5xx; URL sources are `https://`
@@ -355,15 +361,20 @@ gatekeeper is a **long-running** process.
    `bad_request`. IPv4-mapped IPv6 is unmapped, zones are dropped.
 3. **Host** (`host_header`): lowercased, port and trailing dot removed; missing or invalid
    → deny `bad_request` (not needed for `/verify/{route}`).
-4. **Path** (`uri_header`): query and fragment removed, percent-decoded once, path
-   parameters removed from every segment (`/admin;x=1/y` → `/admin/y`, as servlet
-   containers route), `.`/`..` resolved and repeated slashes collapsed (`path.Clean`).
-   Denied with `bad_request`, because a backend could read them differently: no leading
-   `/` (absolute URIs), a decoding error, a control character, a backslash, and a
-   percent-encoded `.`, `/` or `\` left after one decoding (double encoding). Paths
-   stay case-sensitive unless `request.lowercase_paths` is set (case-insensitive
-   backends).
+4. **Path** (`uri_header`): query removed, percent-decoded once, path parameters removed
+   from every segment (`/admin;x=1/y` → `/admin/y`, as servlet containers route),
+   repeated slashes collapsed and a trailing slash removed (`path.Clean`). Denied with
+   `bad_request`, because a backend could read them differently: no leading `/`
+   (absolute URIs), a raw `#`, a decoding error, a control character, a backslash, a
+   percent-encoding left after one decoding (double encoding, `%252e`, `%2561`), and a
+   `.` or `..` segment, also encoded (`%2e%2e`) or behind a parameter (`..;x`): clients
+   resolve dot segments before sending, a backend that does not would route the raw path
+   elsewhere. Paths stay case-sensitive unless `request.lowercase_paths` is set
+   (case-insensitive backends).
 5. **Method** (`method_header`): uppercased; missing → deny `bad_request`.
+- Host, URI and method header with more than one value → deny `bad_request` (the proxy
+  and the backend could each use another one); the client IP header may have several
+  lines (one list).
 6. **Evaluate** against the current snapshot; write the response; record metrics; log
    per `log.decisions`.
 - `/verify` accepts every HTTP method (Traefik and Caddy send GET, nginx the original
@@ -426,7 +437,9 @@ gatekeeper is a **long-running** process.
   prefixes (same coverage, less memory: the example blocklist of 32 719 entries becomes
   22 494 prefixes); `list_entries` counts the aggregated prefixes.
 - URL fetch: HTTPS certificates are always verified; at most 3 redirects, never from HTTPS
-  to HTTP; `If-None-Match`/`If-Modified-Since` from the last success (304 = unchanged);
+  to HTTP, and a redirect to another host gets none of the source's `headers` (net/http
+  drops only `Authorization` and `Cookie`); `If-None-Match`/`If-Modified-Since` from the
+  last success (304 = unchanged);
   a body over `max_size` fails (after decompression). URLs are logged and labelled
   without userinfo and query; errors of the HTTP client are redacted the same way.
 - Cache: `<cache_dir>/lists/<sha256 of URL>.txt` plus `.json` with the validators
@@ -444,7 +457,11 @@ gatekeeper is a **long-running** process.
   - City → `bart.Table[uint32]`, an index into a slice of locations (country, region
     `CC-XXX` from the first subdivision, lowercased English city name).
   - ASN → `bart.Table[uint32]`, the AS number.
-- `country` uses the Country database when set, else the City database.
+- `country` uses the Country database when set, else the City database. A network without
+  a `country` takes its `registered_country` (anycast and some provider ranges have only
+  that); a `country` rule therefore also matches those ranges.
+- Files are read into memory for the build, never memory-mapped: an updater that
+  rewrites a file in place would otherwise crash the process (SIGBUS).
 - A file that cannot be opened, has the wrong type or has no networks fails startup or
   the reload.
 
@@ -456,7 +473,10 @@ Public listener (`server.listen`):
 - `GET /health`: 200 `{"status":"ok"}` while serving, 503 during shutdown.
 
 Admin listener (`admin.listen`; with `admin.token` every endpoint except `/health` needs
-`Authorization: Bearer <token>`, compared in constant time):
+`Authorization: Bearer <token>`, compared in constant time; without a token, every
+endpoint except `/health` answers only requests whose `Host` is an IP address,
+`localhost` or a name without dots, against DNS rebinding; cross-origin browser POSTs
+are refused, `http.CrossOriginProtection`):
 - `GET /health`: as above.
 - `GET /metrics`: Prometheus text format.
 - `POST /check`: JSON `{ip, host, path, method, headers, route}` (body ≤ 64 KiB,
@@ -528,7 +548,12 @@ time.
 ### Watching
 - The watcher watches the **directories** of all watched files and every source
   directory (fsnotify), so editors that write a new file and rename it, and Kubernetes
-  ConfigMap updates (a swapped `..data` symlink), are seen.
+  ConfigMap updates (a swapped `..data` symlink), are seen. A file reached through a
+  symbolic link is also watched in its target's directory.
+- The parents of those directories are watched too: a directory replaced as a whole
+  (renamed away, created again) is watched again at once and its files count as
+  changed.
+- A lost-events error from fsnotify (kernel queue overflow) triggers a full reload.
 - A file counts as changed when its size, modification time or identity
   (`os.SameFile`, following symlinks) differs from the last load; a source directory
   when its set of `*.yaml`/`*.yml` files differs. Other events are ignored.
@@ -612,8 +637,10 @@ time.
   rewritten in transit to let anyone in.
 - **Strict path normalisation:** the proxy forwards the raw URI and the backend decodes
   it its own way; any form two backends could read differently (backslashes, double
-  encoding, `;` parameters) is either normalised conservatively or denied, never
-  matched against a less restrictive route.
+  encoding, `;` parameters, dot segments, a raw `#`, repeated header values) is either
+  normalised conservatively or denied, never matched against a less restrictive route.
+  Dot segments are denied, not resolved: resolving them after stripping `;` parameters
+  produced a path an RFC 3986 backend reads differently (`/admin/..;x/..`).
 - **Aggregated list tables:** merging overlapping and adjacent prefixes keeps the
   coverage and saves memory; the metric counts prefixes, not input lines.
 - **No decision headers in responses:** proxies pass deny responses to the client;
@@ -800,7 +827,8 @@ Allowed package-level variables: `Err…` sentinels, and build info set by the l
   GeoLite2 file.
 - Security behaviour has explicit regression tests: every case in section 7 "Request
   handling" (spoofed `X-Forwarded-For`, untrusted peer, query string, `..`, `%2e%2e`,
-  `//`, host case and port, missing headers), route selection ties and fallbacks, a
+  `..;x`, `#`, double encoding, `//`, host case and port, missing and repeated headers),
+  route selection ties and fallbacks, a
   failed list or reload keeping the old snapshot, an empty config denying everything.
 - Hot path (MUST): `policy` has a test that `Snapshot.Evaluate` allocates nothing
   (`testing.AllocsPerRun` = 0) for every matcher type, and benchmarks with 100 routes and

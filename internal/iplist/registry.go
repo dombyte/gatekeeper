@@ -96,11 +96,17 @@ type Registry struct {
 	files   map[string]*fileState
 	urls    map[string]*urlState
 	merged  map[string]mergedList
+	last    usage // what the last successful Build used, dropped from the rest by Commit
 	updates chan struct{}
 	changed atomic.Bool
 	ctx     context.Context //nolint:containedctx // lifetime of the refreshers, ended by Close
 	cancel  context.CancelFunc
 	wg      sync.WaitGroup
+}
+
+// usage is what one Build used: file paths, URL source keys and list names.
+type usage struct {
+	files, urls, lists map[string]bool
 }
 
 // mergedList remembers the merge of a list's source tables.
@@ -145,20 +151,31 @@ func (r *Registry) Close() {
 
 // Build returns the lists of specs. Sources whose data did not change are reused; new
 // URL sources are fetched now (their cached copy is the fallback). Any source without
-// usable data fails the whole build, so a list is never applied incomplete. Sources no
-// longer used are dropped and their refreshers stopped.
+// usable data fails the whole build, so a list is never applied incomplete. Sources the
+// build does not use keep running until Commit: the reload may still fail, and then the
+// running lists still need them.
 func (r *Registry) Build(ctx context.Context, specs []ListSpec) (map[string]*List, error) {
-	usedFiles, usedURLs := map[string]bool{}, map[string]bool{}
+	used := usage{files: map[string]bool{}, urls: map[string]bool{}, lists: map[string]bool{}}
 	lists := make(map[string]*List, len(specs))
 	for _, spec := range specs {
-		l, err := r.buildList(ctx, spec, usedFiles, usedURLs)
+		l, err := r.buildList(ctx, spec, used.files, used.urls)
 		if err != nil {
 			return nil, fmt.Errorf("iplist: list %q: %w", spec.Name, err)
 		}
 		lists[spec.Name] = l
+		used.lists[spec.Name] = true
 	}
-	r.prune(usedFiles, usedURLs, lists)
+	r.last = used
 	return lists, nil
+}
+
+// Commit drops the sources and merges the last successful Build did not use, and stops
+// their refreshers. Call it once the lists of that Build are applied.
+func (r *Registry) Commit() {
+	if r.last.files == nil {
+		return
+	}
+	r.prune(r.last)
 }
 
 // buildList loads the sources of one list and merges them.
@@ -217,21 +234,21 @@ func (r *Registry) merge(name string, tables []*bart.Lite) *bart.Lite {
 	return out
 }
 
-// prune drops the state of sources and merges no longer used.
-func (r *Registry) prune(usedFiles, usedURLs map[string]bool, lists map[string]*List) {
+// prune drops the state of sources and merges not in used.
+func (r *Registry) prune(used usage) {
 	for path := range r.files {
-		if !usedFiles[path] {
+		if !used.files[path] {
 			delete(r.files, path)
 		}
 	}
 	for key, st := range r.urls {
-		if !usedURLs[key] {
+		if !used.urls[key] {
 			st.stop()
 			delete(r.urls, key)
 		}
 	}
 	for name := range r.merged {
-		if _, ok := lists[name]; !ok {
+		if !used.lists[name] {
 			delete(r.merged, name)
 		}
 	}

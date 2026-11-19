@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -29,9 +30,10 @@ type AdminDeps struct {
 
 // Admin serves /health, /metrics, /check, /debug/state and /reload.
 type Admin struct {
-	d     AdminDeps
-	token []byte
-	mux   *http.ServeMux
+	d       AdminDeps
+	token   []byte
+	mux     *http.ServeMux
+	handler http.Handler
 }
 
 // NewAdmin returns the admin handler. With a token, every endpoint but /health needs
@@ -52,6 +54,8 @@ func NewAdmin(d AdminDeps, token string, stopping *atomic.Bool) (*Admin, error) 
 	a.mux.Handle("POST /check", a.auth(http.HandlerFunc(a.check)))
 	a.mux.Handle("GET /debug/state", a.auth(http.HandlerFunc(a.debugState)))
 	a.mux.Handle("POST /reload", a.auth(http.HandlerFunc(a.reload)))
+	// A web page in the operator's browser must not POST to the admin listener.
+	a.handler = http.NewCrossOriginProtection().Handler(a.mux)
 	return a, nil
 }
 
@@ -63,7 +67,32 @@ func (a *Admin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, errorBody{"internal error"})
 		}
 	}()
-	a.mux.ServeHTTP(w, r)
+	if !a.hostAllowed(r) {
+		writeJSON(w, http.StatusForbidden,
+			errorBody{"host name not allowed without admin.token: use an IP address"})
+		return
+	}
+	a.handler.ServeHTTP(w, r)
+}
+
+// hostAllowed reports whether r may be answered. Without a token, only requests for an
+// IP address, localhost or a name without dots (a container or service name) are: a
+// web page whose own domain resolves to the admin address (DNS rebinding) would
+// otherwise read the admin endpoints in the operator's browser. /health is always
+// answered (probes).
+func (a *Admin) hostAllowed(r *http.Request) bool {
+	if len(a.token) > 0 || r.URL.Path == "/health" {
+		return true
+	}
+	host := r.Host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.TrimSuffix(strings.Trim(host, "[]"), ".")
+	if _, err := netip.ParseAddr(host); err == nil {
+		return true
+	}
+	return strings.EqualFold(host, "localhost") || !strings.Contains(host, ".")
 }
 
 // auth requires the bearer token when one is configured (compared in constant time).
@@ -146,11 +175,11 @@ var (
 
 // CheckRequestFor validates and normalises a check request (path default /, method GET).
 func CheckRequestFor(in *CheckRequest, lowercasePaths bool) (*policy.Request, error) {
-	ip, err := netip.ParseAddr(in.IP)
+	ip, err := checkIP(in.IP)
 	if err != nil {
-		return nil, errCheckIP
+		return nil, err
 	}
-	req := &policy.Request{IP: ip.Unmap(), Header: http.Header{}}
+	req := &policy.Request{IP: ip, Header: http.Header{}}
 	if in.Host != "" {
 		var ok bool
 		if req.Host, ok = normalizeHost(in.Host); !ok {
@@ -168,6 +197,16 @@ func CheckRequestFor(in *CheckRequest, lowercasePaths bool) (*policy.Request, er
 		req.Header.Set(k, v)
 	}
 	return req, nil
+}
+
+// checkIP parses the address of a check request: unmapped, without a zone (/verify
+// refuses zones too).
+func checkIP(s string) (netip.Addr, error) {
+	ip, err := netip.ParseAddr(s)
+	if err != nil || ip.Zone() != "" {
+		return netip.Addr{}, errCheckIP
+	}
+	return ip.Unmap(), nil
 }
 
 // defaultString returns s, or def when s is empty.
