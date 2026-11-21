@@ -32,8 +32,8 @@ var (
 
 // Parse reads list text from r (at most maxSize bytes) into a new table: one IP address
 // or CIDR range per line, '#' and ';' start a comment, blank lines are skipped. IPv4 in
-// IPv6 is unmapped and host bits are masked. Any other line is an error naming its
-// number.
+// IPv6 is unmapped. Any other line, also a range with host bits set (a typo or a
+// truncated line, e.g. 203.0.113.0/2), is an error naming its number.
 func Parse(r io.Reader, maxSize int64) (*bart.Lite, error) {
 	limited := &limitReader{r: r, left: maxSize}
 	sc := bufio.NewScanner(limited)
@@ -72,6 +72,9 @@ func parseLine(b []byte) (netip.Prefix, bool, error) {
 	s := string(b)
 	p, err := util.ParsePrefix(s)
 	if err != nil {
+		if errors.Is(err, util.ErrHostBits) {
+			return netip.Prefix{}, false, err // names the entry and its network
+		}
 		if len(s) > maxQuoted {
 			s = s[:maxQuoted] + "…"
 		}

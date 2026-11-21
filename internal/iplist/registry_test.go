@@ -188,6 +188,26 @@ func TestRegistry_URLSourceAndCache(t *testing.T) {
 	assert.True(t, contains(lists["feed"], "198.51.100.7"))
 }
 
+// A cached copy without entries (emptied by a disk incident) must not turn the list into
+// an empty one while the feed is down: the build fails, as without a cache.
+func TestRegistry_EmptyCacheIsNoCache(t *testing.T) {
+	t.Parallel()
+	f := &feed{status: http.StatusInternalServerError}
+	srv := httptest.NewTLSServer(f)
+	t.Cleanup(srv.Close)
+	cacheDir := t.TempDir()
+	c := &cache{dir: cacheDir}
+	require.NoError(t, c.store(srv.URL, nil, cacheMeta{}))
+	_, _, err := c.load(srv.URL, 1<<20)
+	require.ErrorIs(t, err, ErrEmptyList)
+
+	r := newRegistry(t, srv.Client(), nil, Settings{CacheDir: cacheDir, NoRefresh: true})
+	_, err = r.Build(context.Background(), []ListSpec{{Name: "x", Sources: []SourceSpec{{
+		URL: srv.URL, MaxSize: 1 << 20, Refresh: time.Hour, Timeout: time.Second,
+	}}}})
+	require.ErrorIs(t, err, errNoData)
+}
+
 func TestRegistry_URLFailures(t *testing.T) {
 	t.Parallel()
 	tests := map[string]struct {

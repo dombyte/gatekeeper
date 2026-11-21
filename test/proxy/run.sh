@@ -43,11 +43,15 @@ echo "== docker compose up (servers on CPUs $SERVER_CPUS)"
 docker compose up -d --build --wait --quiet-pull nginx traefik caddy
 
 FAILED=0
-# expect PROXY PORT WANT METHOD PATH XFF [HOST]: one request through a proxy.
+# expect PROXY PORT WANT METHOD PATH XFF [HOST] [HEADER]: one request through a proxy,
+# HEADER an extra request header the client sends.
 expect() {
     local name=$1 port=$2 want=$3 method=$4 path=$5 xff=$6 host=${7:-app.test} got
+    local extra=(-H "X-Test: 1")
+    [ -n "${8:-}" ] && extra=(-H "$8")
     got=$(curl -s -o /dev/null -w '%{http_code}' --path-as-is -X "$method" \
-        -H "Host: $host" -H "X-Forwarded-For: $xff" "http://127.0.0.1:$port$path")
+        -H "Host: $host" -H "X-Forwarded-For: $xff" "${extra[@]}" \
+        "http://127.0.0.1:$port$path")
     if [[ "$got" == $want ]]; then
         printf '  ok    %-8s %-6s %-31s %-27s %s\n' "$name" "$method" "$host$path" "$xff" "$got"
     else
@@ -72,6 +76,11 @@ for p in "nginx $NGINX_PORT" "traefik $TRAEFIK_PORT" "caddy $CADDY_PORT"; do
     expect "$1" "$2" 200 POST /app/x 203.0.113.7
     expect "$1" "$2" 403 GET /app/x 203.0.113.7 other.test         # original host forwarded
     expect "$1" "$2" 200 GET '/app/x?admin=1' 203.0.113.7          # query ignored
+    expect "$1" "$2" '4*' GET '/app/admin./x' 203.0.113.8           # trimmed by Windows
+    # Forwarded headers the client sends itself never reach gatekeeper.
+    expect "$1" "$2" 403 GET /app/admin/x 203.0.113.8 app.test 'X-Forwarded-Uri: /app/x'
+    expect "$1" "$2" 403 DELETE /app/x 203.0.113.7 app.test 'X-Forwarded-Method: GET'
+    expect "$1" "$2" 403 GET /app/x 203.0.113.7 other.test 'X-Forwarded-Host: app.test'
 done
 
 if [ "$FAILED" != 0 ]; then

@@ -30,7 +30,10 @@ func TestClientIP(t *testing.T) {
 		{"proxies skipped", []string{"192.0.2.1, 10.0.0.2, 10.0.0.3"}, "192.0.2.1"},
 		{"several header lines", []string{"6.6.6.6", "192.0.2.1, 10.0.0.2"}, "192.0.2.1"},
 		{"last line wins", []string{"192.0.2.1", "198.51.100.1"}, "198.51.100.1"},
-		{"all trusted: leftmost", []string{"10.0.0.1, 10.0.0.2"}, "10.0.0.1"},
+		// Only proxies: the proxy did not name the client (it saw only a CDN). A proxy's
+		// address is never decided as a client's.
+		{"all trusted", []string{"10.0.0.1, 10.0.0.2"}, ""},
+		{"only a trusted proxy", []string{"10.0.0.1"}, ""},
 		{"mapped", []string{"::ffff:192.0.2.1"}, "192.0.2.1"},
 		{"ipv6", []string{"2001:db8::1, fd00::1"}, "2001:db8::1"},
 		{"with port", []string{"192.0.2.1:4711"}, "192.0.2.1"},
@@ -72,7 +75,11 @@ func TestNormalizeHost(t *testing.T) {
 		assert.True(t, ok, in)
 		assert.Equal(t, want, got, in)
 	}
-	for _, in := range []string{"", ".", "a b.test", "a/b", "a@b.test", "evil.test\x00", string(make([]byte, 300))} {
+	for _, in := range []string{
+		"", ".", "a b.test", "a/b", "a@b.test", "evil.test\x00", string(make([]byte, 300)),
+		// An empty label would select *.test for a name no client resolves.
+		".test", ".admin.test", "admin..test", "admin.test..", "..",
+	} {
 		_, ok := normalizeHost(in)
 		assert.False(t, ok, "%q", in)
 	}
@@ -92,6 +99,7 @@ func TestNormalizePath(t *testing.T) {
 		"/a%23b":                    "/a#b",
 		"/a%20b":                    "/a b",
 		"/caf%C3%A9":                "/café",
+		"/a.b/c d/x.y":              "/a.b/c d/x.y",
 		"/":                         "/",
 	} {
 		got, ok := normalizePath(in, false)
@@ -109,6 +117,11 @@ func TestNormalizePath(t *testing.T) {
 		"/admin#frag", "/public#/../admin",
 		// Any encoding left after one decoding.
 		"/%2561dmin", "/a%2541",
+		// Segments Windows and IIS trim: /admin./x and /admin%20/x are /admin/x there.
+		"/admin./users", "/admin%2e/users", "/admin%20/users", "/admin.", "/admin%20",
+		"/x/.../admin", "/admin.;x/users",
+		// Invalid UTF-8 (overlong encodings that some decoders turn into '.' or '/').
+		"/x/%c0%ae%c0%ae/admin", "/x/..%c0%afadmin", "/a%ff",
 	} {
 		_, ok := normalizePath(in, false)
 		assert.False(t, ok, "%q", in)

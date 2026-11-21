@@ -17,7 +17,7 @@ func TestParse(t *testing.T) {
 1.10.16.0/20 ; SBL256894
   2001:db8::/32
 ::ffff:198.51.100.0/120
-203.0.113.9/24
+203.0.113.0/24
 
 ::ffff:192.0.2.200
 `
@@ -45,8 +45,10 @@ func TestParse_Errors(t *testing.T) {
 		"two fields": {"10.0.0.1 10.0.0.2\n", 1 << 20, "line 1"},
 		"zone":       {"fe80::1%eth0\n", 1 << 20, "line 1"},
 		"bad prefix": {"10.0.0.0/33\n", 1 << 20, "line 1"},
-		"too large":  {"10.0.0.1\n10.0.0.2\n", 10, "exceeds max_size"},
-		"long line":  {strings.Repeat("1", maxLineLength+1), 1 << 20, "token too long"},
+		// A line cut while the file is written must not widen the list.
+		"host bits": {"10.0.0.1\n203.0.113.0/2", 1 << 20, "line 2: host bits set"},
+		"too large": {"10.0.0.1\n10.0.0.2\n", 10, "exceeds max_size"},
+		"long line": {strings.Repeat("1", maxLineLength+1), 1 << 20, "token too long"},
 		"quote cut": {
 			"<html>" + strings.Repeat("x", 1000), 1 << 20,
 			`"<html>` + strings.Repeat("x", maxQuoted-6) + `…" is no IP`,

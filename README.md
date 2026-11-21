@@ -102,13 +102,27 @@ and `routes` (they may also be in the main file). Names must be unique across al
   `gatekeeper_restart_required`.
 - **`trusted_proxies` is required.** Only these peers may call `/verify`; the client IP is
   the rightmost address of `X-Forwarded-For` that is not a trusted proxy, so addresses a
-  client sends itself are ignored.
+  client sends itself are ignored. A header with trusted proxies only is denied: the proxy
+  did not name the client. List the proxies themselves (single addresses or a network
+  that only proxies use), not whole ranges such as `172.16.0.0/12`: any client inside a
+  trusted range can put an address of its choice in front of its own.
 
 ## Reverse proxy setup
 
 Gatekeeper reads the original request from `X-Forwarded-For`, `X-Forwarded-Host`,
 `X-Forwarded-Uri` and `X-Forwarded-Method` (configurable under `request`). Put the proxy's
 address into `trusted_proxies`.
+
+**The last proxy must write host, URI and method itself.** Gatekeeper cannot tell whether
+the proxy set these headers or passed on what the client sent. The configurations below
+are safe when the proxy is the edge. Behind a CDN or load balancer, see
+[Behind a CDN or load balancer](#behind-a-cdn-or-load-balancer).
+
+**Put gatekeeper in front of every route of a host.** A router or location without
+forward auth next to a protected one is a way in: Traefik matches the raw path, so
+`/static/..%2fadmin` reaches `/admin` on a backend that decodes `%2f`. Attach the
+middleware to the entrypoint and express public paths as gatekeeper rules
+(`allow: {path: [/static]}`), where the path is normalised first.
 
 ### Traefik (`forwardAuth`)
 
@@ -122,8 +136,16 @@ http:
   routers:
     app:
       rule: Host(`app.example.com`)
-      middlewares: [gatekeeper]
       service: app
+```
+
+```yaml
+# static configuration: every router of the entrypoint goes through gatekeeper
+entryPoints:
+  websecure:
+    address: ":443"
+    http:
+      middlewares: [gatekeeper@file]
 ```
 
 ### nginx (`auth_request`)
@@ -164,15 +186,54 @@ app.example.com {
 }
 ```
 
+### Behind a CDN or load balancer
+
+When the reverse proxy trusts the forwarded headers of an upstream (Traefik
+`forwardedHeaders.trustedIPs`, Caddy `trusted_proxies`), the client's own
+`X-Forwarded-Host`, `-Uri` and `-Method` arrive at the proxy as if the upstream had set
+them, and a client could choose what gatekeeper decides. Overwrite them on the last proxy:
+
+```yaml
+# Traefik: remove the client's values; forwardAuth then sets the real ones.
+# trustForwardHeader: true passes the X-Forwarded-For of the trusted upstream.
+http:
+  middlewares:
+    strip-forwarded:
+      headers:
+        customRequestHeaders:
+          X-Forwarded-Host: ""
+          X-Forwarded-Uri: ""
+          X-Forwarded-Method: ""
+    gatekeeper:
+      forwardAuth:
+        address: http://gatekeeper:8080/verify
+        trustForwardHeader: true
+# entryPoints.<name>.http.middlewares: [strip-forwarded@file, gatekeeper@file]
+```
+
+```caddyfile
+forward_auth gatekeeper:8080 {
+    uri /verify
+    header_up X-Forwarded-Host {host}   # URI and method are always set by Caddy
+}
+```
+
+With nginx, the `proxy_set_header` lines above already overwrite all four headers. Let
+the realip module take the client from the CDN (`set_real_ip_from <CDN ranges>;
+real_ip_header X-Forwarded-For; real_ip_recursive on;`), and `$remote_addr` stays the
+right value for `X-Forwarded-For`.
+
+Add the proxy (not the CDN) to `trusted_proxies` and make the proxy trust the CDN. If the
+proxy passes only the CDN's address (Traefik with `trustForwardHeader: false`), every
+request is denied with `bad_request`: gatekeeper never decides as if a proxy were the
+client.
+
 Under high load (thousands of requests per second) Traefik's `forwardAuth` keeps only two
 idle connections to gatekeeper and opens a new one for most auth requests; nginx does the
 same after a deny. Allow the proxy to reuse `TIME_WAIT` ports, or it can run out of local
 ports: `sysctls: { net.ipv4.tcp_tw_reuse: 1 }` on its container (as in
 [`test/proxy/compose.yaml`](test/proxy/compose.yaml), measured in
 [docs/benchmarks](docs/benchmarks/README.md)).
-
-Behind a further proxy or CDN, add its addresses to `trusted_proxies` and to the trusted
-proxies of the reverse proxy itself.
 
 ## Performance
 
@@ -235,10 +296,21 @@ gatekeeper version
   or set a token. Cross-origin browser POSTs are always refused.
 - Remote lists must use `https://`; certificates are always verified.
 - Paths are normalised once (query, percent-decoding, `//`, `;params`); paths a backend
-  could read differently (`.`/`..` segments, a raw `#`, backslashes, double encoding,
-  control characters) and repeated host, URI or method headers are denied. For
-  case-insensitive backends set `request.lowercase_paths: true`; rule paths must then be
-  lowercase.
+  could read differently (`.`/`..` segments, segments ending in a dot or a space, a raw
+  `#`, backslashes, double encoding, invalid UTF-8, control characters) and repeated
+  host, URI or method headers are denied, as are hosts with an empty label
+  (`.example.com`). For case-insensitive backends set `request.lowercase_paths: true`;
+  rule paths must then be lowercase.
+- Protect a host as a whole: a route for `admin.example.com` + `/admin` next to a
+  permissive `*.example.com` lets every other spelling of the path (`/Admin`, Unicode
+  look-alikes) through to the permissive route. Give the protected host its own route
+  for `/` and allow its public paths explicitly.
+- Header matchers treat `X-Api-Key` and `X_Api_Key` as one header (CGI, PHP and WSGI
+  backends do). A deny on the presence of a client header is still only as strong as
+  the client's cooperation: prefer allowing on a secret.
+- IP lists, `cidr` and `trusted_proxies` refuse ranges with host bits set
+  (`10.1.2.3/8`): a typo or a truncated line must not widen a list. A cached copy of a
+  remote list without entries is not used.
 - A redirect of a remote list to another host gets none of the source's `headers`.
 - Deny responses contain no route or rule names; use `/check` or the logs to debug.
 - `log.ip: truncate` stores only the /24 (IPv4) or /48 (IPv6) network of a client.

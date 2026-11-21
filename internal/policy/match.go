@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"net/http"
 	"regexp"
 	"slices"
 	"strings"
@@ -139,21 +140,81 @@ func (n *node) matchRequest(c *evalCtx) bool {
 	}
 }
 
-// matchHeader checks one header of the request; any of its values may match.
+// matchHeader checks one header of the request; any of its values may match. Names that
+// differ only in '-' and '_' (and case) count as the same header: CGI, PHP and WSGI
+// backends read X-Debug and X_Debug as one variable, so a deny on X-Debug must also see
+// X_Debug.
 func (n *node) matchHeader(c *evalCtx) bool {
-	values := c.header[n.header]
 	switch n.mode {
 	case headerPresent:
-		return len(values) > 0
+		return n.headerPresent(c.header)
 	case headerAbsent:
-		return len(values) == 0
+		return !n.headerPresent(c.header)
 	}
+	return n.matchAnySpelling(c.header)
+}
+
+// matchAnySpelling reports whether a value of the header, in any spelling, matches.
+func (n *node) matchAnySpelling(h http.Header) bool {
+	if n.matchValues(h[n.header]) {
+		return true
+	}
+	for name, values := range h {
+		if name != n.header && sameHeaderName(name, n.header) && n.matchValues(values) {
+			return true
+		}
+	}
+	return false
+}
+
+// headerPresent reports whether the request has the header in any spelling.
+func (n *node) headerPresent(h http.Header) bool {
+	if len(h[n.header]) > 0 {
+		return true
+	}
+	for name, values := range h {
+		if len(values) > 0 && sameHeaderName(name, n.header) {
+			return true
+		}
+	}
+	return false
+}
+
+// matchValues reports whether any of values matches.
+func (n *node) matchValues(values []string) bool {
 	for _, v := range values {
 		if n.matchHeaderValue(v) {
 			return true
 		}
 	}
 	return false
+}
+
+// sameHeaderName reports whether a and b name the same header for a backend that maps
+// names to variables: equal ignoring case, with '-' and '_' interchangeable.
+func sameHeaderName(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range len(a) {
+		x, y := foldHeaderByte(a[i]), foldHeaderByte(b[i])
+		if x != y {
+			return false
+		}
+	}
+	return true
+}
+
+// foldHeaderByte lowercases c and maps '_' to '-'.
+func foldHeaderByte(c byte) byte {
+	switch {
+	case c == '_':
+		return '-'
+	case c >= 'A' && c <= 'Z':
+		return c + ('a' - 'A')
+	default:
+		return c
+	}
 }
 
 // matchHeaderValue checks one header value against equals, prefix or regex.
