@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/gaissmai/bart"
 )
@@ -26,12 +27,13 @@ func peerAddr(r *http.Request) (netip.Addr, bool) {
 }
 
 // clientIP returns the client address from the values of the client IP header: read
-// from right to left, the first address that is not a trusted proxy. When all are
-// trusted, the leftmost. Entries the client could have added stay ignored as long as a
-// trusted proxy appended the real address after them. ok is false for a missing header
-// or any entry that is not an address.
+// from right to left, the first address that is not a trusted proxy. Entries the client
+// could have added stay ignored as long as a trusted proxy appended the real address
+// after them. ok is false for a missing header, any entry before the client that is not
+// an address, and a header with trusted proxies only: then the proxy did not name the
+// client (it saw only another proxy, e.g. a CDN), and a proxy's address must never be
+// decided as a client's.
 func clientIP(values []string, trusted *bart.Lite) (ip netip.Addr, ok bool) {
-	var last netip.Addr
 	for i := len(values) - 1; i >= 0; i-- {
 		v := values[i]
 		for {
@@ -43,14 +45,13 @@ func clientIP(values []string, trusted *bart.Lite) (ip netip.Addr, ok bool) {
 			if !trusted.Contains(addr) {
 				return addr, true
 			}
-			last = addr
 			if j < 0 {
 				break
 			}
 			v = v[:j]
 		}
 	}
-	return last, last.IsValid()
+	return netip.Addr{}, false
 }
 
 // parseForwarded parses one entry of a forwarded-for list: an address, optionally with
@@ -72,7 +73,8 @@ func parseForwarded(s string) (netip.Addr, bool) {
 }
 
 // normalizeHost lowercases host and removes the port and a trailing dot. ok is false for
-// an empty or invalid host.
+// an empty or invalid host, including an empty label (".example.com", "a..b"): it would
+// select a wildcard route ("*.example.com") for a name no client can resolve.
 func normalizeHost(host string) (string, bool) {
 	if host == "" || len(host) > maxHostLength {
 		return "", false
@@ -82,7 +84,19 @@ func normalizeHost(host string) (string, bool) {
 	if host == "" || strings.ContainsFunc(host, invalidHostRune) {
 		return "", false
 	}
+	if hasEmptyLabel(host) {
+		return "", false
+	}
 	return strings.ToLower(host), true
+}
+
+// hasEmptyLabel reports an empty label in a host name (".a.test", "a..test", "a.test.");
+// IPv6 literals have no labels.
+func hasEmptyLabel(host string) bool {
+	if host[0] == '[' {
+		return false
+	}
+	return host[0] == '.' || host[len(host)-1] == '.' || strings.Contains(host, "..")
 }
 
 // stripPort removes ":port" from a host name or a bracketed IPv6 literal.
@@ -112,10 +126,12 @@ func invalidHostRune(r rune) bool {
 // normalizePath turns the forwarded URI into the path that rules match: query removed,
 // percent-decoded once, path parameters (";x") removed and repeated slashes collapsed.
 // ok is false for anything a backend could read differently: no leading slash, a raw
-// '#', invalid encoding, control characters, backslashes, a percent-encoding left after
-// one decoding (double encoding) and "." or ".." segments (clients resolve them before
-// sending; a backend that does not would route the raw path elsewhere). lower lowercases
-// the result for case-insensitive backends.
+// '#', invalid encoding, invalid UTF-8, control characters, backslashes, a
+// percent-encoding left after one decoding (double encoding), "." or ".." segments
+// (clients resolve them before sending; a backend that does not would route the raw path
+// elsewhere) and segments ending in a dot or a space (Windows and IIS drop them:
+// /admin./x is /admin/x there). lower lowercases the result for case-insensitive
+// backends.
 func normalizePath(raw string, lower bool) (string, bool) {
 	p, ok := cleanPath(raw)
 	if ok && lower {
@@ -137,14 +153,14 @@ func cleanPath(raw string) (string, bool) {
 		return "", false
 	}
 	p = stripPathParams(p)
-	if hasDotSegment(p) {
+	if hasAmbiguousSegment(p) {
 		return "", false
 	}
 	return path.Clean(p), true
 }
 
 // decodePath percent-decodes p once; ok is false for an invalid encoding, an encoding
-// left after decoding, a control character or a backslash.
+// left after decoding, invalid UTF-8, a control character or a backslash.
 func decodePath(p string) (string, bool) {
 	if strings.IndexByte(p, '%') >= 0 {
 		decoded, err := url.PathUnescape(p)
@@ -153,7 +169,7 @@ func decodePath(p string) (string, bool) {
 		}
 		p = decoded
 	}
-	return p, !strings.ContainsFunc(p, invalidPathRune)
+	return p, utf8.ValidString(p) && !strings.ContainsFunc(p, invalidPathRune)
 }
 
 // hasEscape reports a percent-encoding ("%" and two hex digits) in s: left after one
@@ -177,8 +193,9 @@ func isHex(c byte) bool {
 	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
 }
 
-// hasDotSegment reports a "." or ".." segment in p.
-func hasDotSegment(p string) bool {
+// hasAmbiguousSegment reports a segment of p that ends in a dot or a space: "." and
+// "..", and names that Windows and IIS trim ("admin.", "admin ").
+func hasAmbiguousSegment(p string) bool {
 	for p != "" {
 		seg := p
 		if i := strings.IndexByte(p, '/'); i >= 0 {
@@ -186,7 +203,7 @@ func hasDotSegment(p string) bool {
 		} else {
 			p = ""
 		}
-		if seg == "." || seg == ".." {
+		if seg != "" && (seg[len(seg)-1] == '.' || seg[len(seg)-1] == ' ') {
 			return true
 		}
 	}

@@ -46,11 +46,14 @@ cache_dir: /var/lib/gatekeeper
 
 # Required. Peers allowed to call /verify and to set the forwarded headers below.
 # Requests from any other peer are denied (reason untrusted_peer). The client IP is the
-# rightmost address in the client IP header that is not a trusted proxy.
+# rightmost address in the client IP header that is not a trusted proxy; a header with
+# trusted proxies only is denied (bad_request). List the proxies, not whole ranges: a
+# client inside a trusted range can put any address in front of its own. Ranges must
+# be written without host bits (10.0.0.0/8, not 10.1.2.3/8).
 trusted_proxies:
   - 127.0.0.1/32
   - ::1/128
-  - 172.16.0.0/12        # e.g. the Docker network of the reverse proxy
+  - 172.30.0.10/32       # e.g. the reverse proxy, with a fixed address on its network
 
 # Headers the reverse proxy sends with the original request.
 # Traefik forwardAuth and Caddy forward_auth use these defaults; for nginx auth_request

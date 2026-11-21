@@ -228,6 +228,10 @@ func TestEvaluate_Rules(t *testing.T) {
 		{"prefix header", ipRU, "paths.test", "/x", "GET", http.Header{"Authorization": {"Bearer t"}}, true, ReasonRule, "bearer"},
 		{"regex header", ipRU, "paths.test", "/x", "GET", http.Header{"X-Id": {"zz", "abc"}}, true, ReasonRule, "re"},
 		{"present", ipRU, "paths.test", "/x", "GET", http.Header{"X-Api-Key": {""}}, true, ReasonRule, "haskey"},
+		// Backends read X_Api_Key as X-Api-Key: the matchers see both spellings.
+		{"present as X_api_key", ipRU, "paths.test", "/x", "GET", http.Header{"X_api_key": {"k"}}, true, ReasonRule, "haskey"},
+		{"regex on X_id", ipRU, "paths.test", "/x", "GET", http.Header{"X_id": {"abc"}}, true, ReasonRule, "re"},
+		{"other header is no key", ipRU, "paths.test", "/x", "GET", http.Header{"X-Api-Kez": {"k"}}, false, ReasonRule, "nokey"},
 		{"all", ipAdmin, "logic.test", "/", "GET", nil, true, ReasonRule, "both"},
 		{"any country", ipOther, "logic.test", "/", "GET", nil, true, ReasonRule, "either"},
 		{"any asn", ipBlocked, "logic.test", "/", "GET", nil, true, ReasonRule, "either"},
@@ -319,6 +323,9 @@ func TestHelpers(t *testing.T) {
 	assert.True(t, constantTimeEqual("abc", "abc"))
 	assert.False(t, constantTimeEqual("abc", "abd"))
 	assert.False(t, constantTimeEqual("abc", "ab"))
+	assert.True(t, sameHeaderName("X_api_KEY", "X-Api-Key"))
+	assert.False(t, sameHeaderName("X-Api-Kez", "X-Api-Key"))
+	assert.False(t, sameHeaderName("X-Api-Ke", "X-Api-Key"))
 	bits := setBit(nil, 130)
 	assert.True(t, hasBit(bits, 130))
 	assert.False(t, hasBit(bits, 129))
@@ -345,6 +352,10 @@ func TestEvaluate_NoAllocations(t *testing.T) {
 		{
 			IP: ipRU, Host: "paths.test", Path: "/x", Method: "GET",
 			Header: http.Header{"X-Id": {"abc"}, "Authorization": {"Basic x"}},
+		},
+		{
+			IP: ipRU, Host: "paths.test", Path: "/x", Method: "GET",
+			Header: http.Header{"X_id": {"zz"}, "X_api_key": {"k"}, "Accept": {"*/*"}},
 		},
 		{IP: ipBlocked, Host: "logic.test", Path: "/", Method: "GET"},
 		{IP: ipRU, Host: "a.b.c.unknown.test", Path: "/private", Method: "GET"},

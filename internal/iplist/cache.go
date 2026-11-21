@@ -45,7 +45,8 @@ func (c *cache) paths(url string) (data, meta string) {
 	return base + ".txt", base + ".json"
 }
 
-// load parses the cached copy of url.
+// load parses the cached copy of url. A copy without entries is refused like a response
+// without entries: an emptied or truncated file must never become an empty list.
 func (c *cache) load(url string, maxSize int64) (*bart.Lite, cacheMeta, error) {
 	dataPath, metaPath := c.paths(url)
 	// #nosec G304 -- the path is a hash below the cache dir
@@ -56,9 +57,9 @@ func (c *cache) load(url string, maxSize int64) (*bart.Lite, cacheMeta, error) {
 	if err != nil {
 		return nil, cacheMeta{}, fmt.Errorf("read cache: %w", err)
 	}
-	table, err := Parse(bytes.NewReader(data), maxSize)
+	table, err := parseCached(data, maxSize)
 	if err != nil {
-		return nil, cacheMeta{}, fmt.Errorf("parse cache: %w", err)
+		return nil, cacheMeta{}, err
 	}
 	var meta cacheMeta
 	if raw, err := os.ReadFile(metaPath); err == nil { // #nosec G304 -- see above
@@ -67,6 +68,18 @@ func (c *cache) load(url string, maxSize int64) (*bart.Lite, cacheMeta, error) {
 		}
 	}
 	return table, meta, nil
+}
+
+// parseCached parses a cached copy; one without entries is refused.
+func parseCached(data []byte, maxSize int64) (*bart.Lite, error) {
+	table, err := Parse(bytes.NewReader(data), maxSize)
+	if err != nil {
+		return nil, fmt.Errorf("parse cache: %w", err)
+	}
+	if table.Size() == 0 {
+		return nil, fmt.Errorf("parse cache: %w", ErrEmptyList)
+	}
+	return table, nil
 }
 
 // store writes the copy of url and its validators atomically.

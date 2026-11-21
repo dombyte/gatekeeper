@@ -31,7 +31,7 @@ func write(t *testing.T, files map[string]string) string {
 }
 
 const minimal = `version: 1
-trusted_proxies: [10.0.0.1, "fd00::/8", "192.168.1.7/24"]
+trusted_proxies: [10.0.0.1, "fd00::/8", "192.168.1.0/24"]
 `
 
 func load(t *testing.T, files map[string]string, vars map[string]string) (*Config, error) {
@@ -169,6 +169,10 @@ routes:
 			files: map[string]string{"config.yaml": "version: 1\ntrusted_proxies: [x]" + route},
 			want:  []string{`trusted_proxies[0]: "x" is no IP address`},
 		},
+		"proxy with host bits": {
+			files: map[string]string{"config.yaml": "version: 1\ntrusted_proxies: [10.1.2.3/8]" + route},
+			want:  []string{"trusted_proxies[0]: host bits set: 10.1.2.3/8 is not 10.0.0.0/8"},
+		},
 		"duration without unit": {
 			files: map[string]string{"config.yaml": minimal + "server: {read_timeout: 30}" + route},
 			want:  []string{"no duration with a unit"},
@@ -220,6 +224,9 @@ func TestLoad_RuleErrors(t *testing.T) {
 		"bad scalar":        {`[{allow: never}]`, "expected always or a map"},
 		"empty any":         {`[{allow: {any: []}}]`, "any: must not be empty"},
 		"bad cidr":          {`[{allow: {cidr: [10.0.0.0/33]}}]`, "no IP address or CIDR"},
+		"cidr host bits":    {`[{allow: {cidr: [10.1.2.3/8]}}]`, "host bits must be zero"},
+		"trimmed segment":   {`[{allow: {path: [/admin.]}}]`, "no segment ending in ."},
+		"host header":       {`[{deny: {header: {host: present}}}]`, "matched by the route's host"},
 		"lowercase country": {`[{allow: {country: [de]}}]`, "no ISO 3166-1"},
 		"bad region":        {`[{allow: {region: [DE]}}]`, "no ISO 3166-2"},
 		"asn needs db":      {`[{allow: {asn: 3320}}]`, "needs geoip.asn"},

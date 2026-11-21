@@ -339,8 +339,11 @@ gatekeeper is a **long-running** process.
   and no empty value (an unset `${VAR:-}` in `equals` would otherwise match an empty
   header), and `header` is not an empty map (it would match every request); route paths,
   `path` and `path_exact` are in the form request paths are matched in (start with `/`,
-  no `?#*%\;`, no empty, `.` or `..` segment, no trailing slash in `path_exact`,
-  lowercase with `request.lowercase_paths`), as any other form would never match;
+  no `?#*%\;`, no empty, `.` or `..` segment, no segment ending in a dot or a space, no
+  trailing slash in `path_exact`, lowercase with `request.lowercase_paths`), as any other
+  form would never match; no `header` matcher on `Host` (net/http keeps it out of the
+  header map; the host is matched by the route); CIDRs in `trusted_proxies` and `cidr`
+  without host bits (`10.1.2.3/8` is a typo, not `10.0.0.0/8`);
   country codes are two uppercase letters, regions `CC-XXX`; regexes compile; `country`
   needs `geoip.country` or `geoip.city`, `region`/`city` need `geoip.city`, `asn` needs
   `geoip.asn`; `allow_status` 2xx and `deny_status` 4xx/5xx; URL sources are `https://`
@@ -357,19 +360,23 @@ gatekeeper is a **long-running** process.
    deny, reason `untrusted_peer` (the request did not come through the proxy).
 2. **Client IP:** the values of `request.client_ip_header` (all header lines, comma
    separated) are read from right to left; the first address that is not a trusted proxy
-   is the client. All trusted → the leftmost. Missing or unparsable → deny, reason
-   `bad_request`. IPv4-mapped IPv6 is unmapped, zones are dropped.
-3. **Host** (`host_header`): lowercased, port and trailing dot removed; missing or invalid
-   → deny `bad_request` (not needed for `/verify/{route}`).
+   is the client. All trusted → deny, reason `bad_request` (the proxy did not name the
+   client, e.g. it saw only a CDN; a proxy's address is never decided as a client's).
+   Missing or unparsable → deny, reason `bad_request`. IPv4-mapped IPv6 is unmapped,
+   zones are refused.
+3. **Host** (`host_header`): lowercased, port and trailing dot removed; missing, invalid
+   or with an empty label (`.example.com`, `a..b`: it would select `*.example.com`) →
+   deny `bad_request` (not needed for `/verify/{route}`).
 4. **Path** (`uri_header`): query removed, percent-decoded once, path parameters removed
    from every segment (`/admin;x=1/y` → `/admin/y`, as servlet containers route),
    repeated slashes collapsed and a trailing slash removed (`path.Clean`). Denied with
    `bad_request`, because a backend could read them differently: no leading `/`
-   (absolute URIs), a raw `#`, a decoding error, a control character, a backslash, a
-   percent-encoding left after one decoding (double encoding, `%252e`, `%2561`), and a
-   `.` or `..` segment, also encoded (`%2e%2e`) or behind a parameter (`..;x`): clients
-   resolve dot segments before sending, a backend that does not would route the raw path
-   elsewhere. Paths stay case-sensitive unless `request.lowercase_paths` is set
+   (absolute URIs), a raw `#`, a decoding error, invalid UTF-8 (overlong `%c0%ae`), a
+   control character, a backslash, a percent-encoding left after one decoding (double
+   encoding, `%252e`, `%2561`), a `.` or `..` segment, also encoded (`%2e%2e`) or behind
+   a parameter (`..;x`): clients resolve dot segments before sending, a backend that
+   does not would route the raw path elsewhere; and a segment ending in a dot or a space
+   (`/admin./x`, `/admin%20/x`): Windows and IIS trim them. Paths stay case-sensitive unless `request.lowercase_paths` is set
    (case-insensitive backends).
 5. **Method** (`method_header`): uppercased; missing → deny `bad_request`.
 - Host, URI and method header with more than one value → deny `bad_request` (the proxy
@@ -408,7 +415,8 @@ gatekeeper is a **long-running** process.
   matches (OR). Combinators `all`, `any`, `not`. Matchers: `list`, `cidr`, `country`,
   `region`, `city`, `asn`, `method`, `path` (segment prefix), `path_exact`, `path_regex`
   (RE2), `header` (`present`, `absent`, `equals`, `prefix`, `regex`; `equals` compares in
-  constant time).
+  constant time). Header names match ignoring case with `-` and `_` alike: CGI, PHP and
+  WSGI backends read `X_Debug` as `X-Debug`, so a deny on one sees the other.
 - GeoIP values are looked up lazily, at most once per request and database, only when a
   matcher (or the country metric) needs them. An IP without data matches no `country`,
   `region`, `city` or `asn` value.
@@ -430,8 +438,9 @@ gatekeeper is a **long-running** process.
   `refresh` (default 1h), `timeout` (default 30s), `headers`. Entries of all sources are
   merged into one table.
 - Text format: one IP or CIDR per line; `#` and `;` start a comment; blank lines ignored;
-  host bits of a CIDR are masked, IPv4 in IPv6 unmapped. Any other line fails the
-  source with `source: line N: …`. A file may be empty; a URL response without entries
+  IPv4 in IPv6 unmapped. Any other line fails the source with `source: line N: …`, also
+  a CIDR with host bits set (a typo, or a line cut while the file is written:
+  `203.0.113.0/2`). A file may be empty; a URL response without entries
   fails.
 - Tables are built with `Insert`, then `Aggregate` merges overlapping and adjacent
   prefixes (same coverage, less memory: the example blocklist of 32 719 entries becomes
@@ -445,7 +454,8 @@ gatekeeper is a **long-running** process.
 - Cache: `<cache_dir>/lists/<sha256 of URL>.txt` plus `.json` with the validators
   (directory 0700, files 0600), written to a temporary file, synced and renamed.
 - Startup: a file must load; a URL that cannot be fetched uses its cache file; neither →
-  startup fails. Runtime: section 6.
+  startup fails. A cache file without entries counts as none (like an empty response).
+  Runtime: section 6.
 
 ### GeoIP
 - `geoip.country`, `geoip.city`, `geoip.asn`: optional paths to MaxMind DB files with the
@@ -609,7 +619,16 @@ time.
   state. A failed list never becomes an empty list (which would open a blocklist).
 - **Client IP from the right:** the leftmost `X-Forwarded-For` entry is whatever the
   client sent; only entries added by trusted proxies are trustworthy. `trusted_proxies`
-  is required for the same reason.
+  is required for the same reason. A header with trusted proxies only is denied rather
+  than read as the leftmost proxy: behind a CDN that the proxy does not trust, every
+  visitor would otherwise be decided as the CDN, and rules for private ranges would
+  let the internet in. A client inside a trusted range cannot be told apart from a
+  proxy; `trusted_proxies` must list proxies, not whole networks.
+- **Forwarded headers belong to the last proxy:** gatekeeper cannot tell whether host,
+  URI and method were set by the proxy or passed on from the client. A proxy that
+  trusts an upstream's forwarded headers must overwrite them (README, `test/proxy`).
+- **No silent widening of ranges:** a CIDR with host bits set is refused, not masked: a
+  typo or a truncated list line would otherwise widen an allow list.
 - **Remote lists with a disk cache:** a feed outage must neither open nor block the gate,
   also across a restart; the last good copy covers both. Conditional requests keep
   refreshes cheap.

@@ -42,9 +42,12 @@
 #     X-Api-Key: present     present | absent | {equals: [..]} | {prefix: [..]} | {regex: ..}
 # An IP without GeoIP data has no country/region/city/asn: those matchers do not match
 # it, so `not: {country: [DE]}` does match it.
-# Paths are normalised before matching: query removed, percent-decoding, "." and ".."
-# resolved, repeated slashes collapsed. Hosts are lowercased, port and trailing dot
-# removed.
+# Paths are normalised before matching: query and ;parameters removed, percent-decoding
+# once, repeated slashes collapsed. Paths a backend could read differently are denied
+# (bad_request): "." and ".." segments, segments ending in a dot or a space, a raw "#",
+# backslashes, double encoding, invalid UTF-8. Hosts are lowercased, port and trailing
+# dot removed. Header names are matched ignoring case, '-' and '_' alike (X_Api_Key is
+# X-Api-Key, as for CGI and PHP backends).
 
 policies:
   baseline:
@@ -57,14 +60,16 @@ policies:
     - allow: { list: [admins, office] }
 
 routes:
-  # Admins get in even if they are on the blocklist or abroad. Other paths on
-  # admin.example.com fall back to the next host match: *.example.com (shop).
+  # Admins get in even if they are on the blocklist or abroad. The route covers the
+  # whole host: with only `path: /admin`, every other path, also another spelling of it
+  # (/Admin on a case-insensitive backend), would fall back to *.example.com (shop).
   - name: admin
     host: admin.example.com
-    path: /admin
     rules:
       - name: admins
         allow: { list: admins }
+      - name: login-page
+        allow: { path_exact: [/login], method: [GET, HEAD] }
       # everything else: denied
 
   # Public site: blocklist and geo-blocking, then everyone.

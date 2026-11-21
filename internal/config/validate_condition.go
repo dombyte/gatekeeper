@@ -3,6 +3,7 @@ package config
 import (
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/dombyte/gatekeeper/internal/util"
 )
@@ -26,6 +27,12 @@ func (v *validator) condition(file, path string, c *Condition) {
 	}
 	for _, name := range sortedKeys(c.Header) {
 		v.headerName(file, path+".header", name)
+		if strings.EqualFold(name, "Host") {
+			// net/http keeps Host out of the header map, and the auth request's Host
+			// names gatekeeper: a rule on it would never match.
+			v.addf(file, joinPath(path+".header", name),
+				"the host is matched by the route's host, not by a header matcher")
+		}
 		v.headerMatch(file, joinPath(path+".header", name), c.Header[name])
 	}
 }
@@ -60,7 +67,7 @@ func (v *validator) ipMatchers(file, path string, c *Condition) {
 	v.values(file, path+".cidr", c.CIDR, func(s string) bool {
 		_, err := util.ParsePrefix(s)
 		return err == nil
-	}, "no IP address or CIDR range")
+	}, "no IP address or CIDR range (host bits must be zero)")
 }
 
 // geoMatchers checks country, region, city and asn and that their database is set.

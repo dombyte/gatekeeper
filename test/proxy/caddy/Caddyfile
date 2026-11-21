@@ -16,6 +16,8 @@
 	handle /app/* {
 		forward_auth gatekeeper:8080 {
 			uri /verify
+			# trusted_proxies keeps the client's X-Forwarded-Host otherwise.
+			header_up X-Forwarded-Host {host}
 		}
 		reverse_proxy backend:80
 	}

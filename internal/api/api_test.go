@@ -159,6 +159,12 @@ func TestVerify(t *testing.T) {
 			403, policy.ReasonDefaultDeny, "",
 		},
 		{
+			// The proxy saw only another proxy (a CDN): never decide as the proxy.
+			"only proxies in xff", "/verify", "127.0.0.1:1",
+			fwd("10.0.0.7, 127.0.0.1", "x.test", "/", "GET"),
+			403, policy.ReasonBadRequest, "",
+		},
+		{
 			"traversal is a bad request", "/verify", "127.0.0.1:1",
 			fwd("198.51.100.1", "Admin.Test:443", "/public/%2e%2e/admin", "GET"),
 			403, policy.ReasonBadRequest, "",
