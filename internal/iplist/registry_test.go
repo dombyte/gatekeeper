@@ -132,6 +132,49 @@ func TestRegistry_FileSource(t *testing.T) {
 	assert.Equal(t, uint64(1), st.Errors)
 }
 
+func TestRegistry_FileEmptiedKeepsLastGood(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "block.txt")
+	require.NoError(t, os.WriteFile(path, []byte("198.51.100.0/24\n"), 0o600))
+	r := newRegistry(t, http.DefaultClient, nil, Settings{})
+	specs := []ListSpec{{Name: "block", Sources: []SourceSpec{{File: path, MaxSize: 1 << 20}}}}
+
+	first, err := r.Build(context.Background(), specs)
+	require.NoError(t, err)
+	require.True(t, contains(first["block"], "198.51.100.9"))
+
+	// The file is truncated (an in-place rewrite caught mid-write). The list must keep
+	// its entries, not open: the reload succeeds using the last good table.
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+	require.NoError(t, os.Chtimes(path, time.Now(), time.Now().Add(time.Hour)))
+	kept, err := r.Build(context.Background(), specs)
+	require.NoError(t, err)
+	assert.True(t, contains(kept["block"], "198.51.100.9"), "blocked address still blocked")
+	st := r.Statuses(specs)["block"][0]
+	assert.False(t, st.Up)
+	assert.Equal(t, uint64(1), st.Errors)
+
+	// Once the file has entries again, they are applied.
+	require.NoError(t, os.WriteFile(path, []byte("203.0.113.0/24\n"), 0o600))
+	require.NoError(t, os.Chtimes(path, time.Now(), time.Now().Add(2*time.Hour)))
+	back, err := r.Build(context.Background(), specs)
+	require.NoError(t, err)
+	assert.True(t, contains(back["block"], "203.0.113.9"))
+	assert.False(t, contains(back["block"], "198.51.100.9"))
+}
+
+func TestRegistry_InitiallyEmptyFileAllowed(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "list.txt")
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+	r := newRegistry(t, http.DefaultClient, nil, Settings{})
+	specs := []ListSpec{{Name: "a", Sources: []SourceSpec{{File: path, MaxSize: 1 << 20}}}}
+	lists, err := r.Build(context.Background(), specs)
+	require.NoError(t, err, "a file that was always empty is allowed")
+	assert.Equal(t, 0, lists["a"].Table.Size())
+	assert.True(t, lists["a"].Sources[0].Up)
+}
+
 func TestRegistry_FileErrors(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

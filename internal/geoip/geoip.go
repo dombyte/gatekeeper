@@ -290,9 +290,38 @@ func NewData(country *CountryDB, city *CityDB, asn *ASNDB) *Data {
 	return &Data{country: country, city: city, asn: asn}
 }
 
+// canonical maps an IPv6 address that embeds an IPv4 address to that IPv4 address, so a
+// client reaching an IPv6 service over 6to4 (2002::/16) or NAT64 (64:ff9b::/96) is
+// located by its IPv4 data. MaxMind reserves these ranges for the embedded address
+// (they are the "aliased" networks its reader resolves); the tables built here hold the
+// IPv4 tree once, so the mapping happens on lookup instead of in the table. IPv4-mapped
+// IPv6 (::ffff:0:0/96) is already unmapped by the request layer; Unmap here is defensive.
+func canonical(ip netip.Addr) netip.Addr {
+	ip = ip.Unmap()
+	if ip.Is4() {
+		return ip
+	}
+	a := ip.As16()
+	switch {
+	case a[0] == 0x20 && a[1] == 0x02: // 2002::/16 (6to4): IPv4 in bytes 2–5
+		return netip.AddrFrom4([4]byte{a[2], a[3], a[4], a[5]})
+	case isNAT64(a): // 64:ff9b::/96: IPv4 in the last 4 bytes
+		return netip.AddrFrom4([4]byte{a[12], a[13], a[14], a[15]})
+	default:
+		return ip
+	}
+}
+
+// isNAT64 reports whether a is in the well-known NAT64 prefix 64:ff9b::/96.
+func isNAT64(a [16]byte) bool {
+	prefix := [12]byte{0x00, 0x64, 0xff, 0x9b}
+	return [12]byte(a[:12]) == prefix
+}
+
 // Country returns the packed country of ip from the Country database, else from the
 // City database.
 func (d *Data) Country(ip netip.Addr) (uint16, bool) {
+	ip = canonical(ip)
 	if d.country != nil {
 		return d.country.table.Lookup(ip)
 	}
@@ -313,7 +342,7 @@ func (d *Data) Location(ip netip.Addr) (uint32, bool) {
 	if d.city == nil {
 		return 0, false
 	}
-	return d.city.table.Lookup(ip)
+	return d.city.table.Lookup(canonical(ip))
 }
 
 // Locations returns all locations; a location ID indexes this slice. Do not modify it.
@@ -338,7 +367,7 @@ func (d *Data) ASN(ip netip.Addr) (uint32, bool) {
 	if d.asn == nil {
 		return 0, false
 	}
-	return d.asn.table.Lookup(ip)
+	return d.asn.table.Lookup(canonical(ip))
 }
 
 // Infos returns the descriptions of the loaded databases.

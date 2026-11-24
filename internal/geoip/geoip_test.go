@@ -94,6 +94,32 @@ func TestLoadASN(t *testing.T) {
 	assert.False(t, ok)
 }
 
+// TestAliasedNetworks checks that a client reaching an IPv6 service over 6to4 or NAT64
+// is located by the embedded IPv4 address, not treated as having no data.
+func TestAliasedNetworks(t *testing.T) {
+	t.Parallel()
+	cpath := geoiptest.Write(t, "GeoLite2-Country", []geoiptest.Network{
+		{CIDR: "198.51.100.0/24", Country: "RU"},
+	})
+	apath := geoiptest.Write(t, "GeoLite2-ASN", []geoiptest.Network{
+		{CIDR: "198.51.100.0/24", ASN: 64500},
+	})
+	cdb, err := LoadCountry(cpath)
+	require.NoError(t, err)
+	adb, err := LoadASN(apath)
+	require.NoError(t, err)
+	d := NewData(cdb, nil, adb)
+	// 198.51.100.9 embedded in 6to4 (2002::/16) and NAT64 (64:ff9b::/96).
+	for _, addr := range []string{"198.51.100.9", "2002:c633:6409::1", "64:ff9b::c633:6409"} {
+		assert.Equal(t, "RU", country(t, d, addr), addr)
+		n, ok := d.ASN(ip(addr))
+		require.True(t, ok, addr)
+		assert.Equal(t, uint32(64500), n, addr)
+	}
+	// A genuine IPv6 address outside those ranges is unaffected.
+	assert.Empty(t, country(t, d, "2001:db8::1"))
+}
+
 func TestLoad_Errors(t *testing.T) {
 	t.Parallel()
 	asn := geoiptest.Write(t, "GeoLite2-ASN", []geoiptest.Network{{CIDR: "192.0.2.0/24", ASN: 1}})

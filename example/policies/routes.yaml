@@ -43,9 +43,10 @@
 # An IP without GeoIP data has no country/region/city/asn: those matchers do not match
 # it, so `not: {country: [DE]}` does match it.
 # Paths are normalised before matching: query and ;parameters removed, percent-decoding
-# once, repeated slashes collapsed. Paths a backend could read differently are denied
-# (bad_request): "." and ".." segments, segments ending in a dot or a space, a raw "#",
-# backslashes, double encoding, invalid UTF-8. Hosts are lowercased, port and trailing
+# once, interior repeated slashes collapsed. Paths a backend could read differently are
+# denied (bad_request): "." and ".." segments, a leading "//" or "/%2f" (a network-path
+# reference), segments ending in a dot or a space, a raw "#", backslashes, double
+# encoding, invalid UTF-8. Hosts are lowercased, port and trailing
 # dot removed. Header names are matched ignoring case, '-' and '_' alike (X_Api_Key is
 # X-Api-Key, as for CGI and PHP backends).
 

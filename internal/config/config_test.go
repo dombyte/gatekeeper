@@ -227,6 +227,8 @@ func TestLoad_RuleErrors(t *testing.T) {
 		"cidr host bits":    {`[{allow: {cidr: [10.1.2.3/8]}}]`, "host bits must be zero"},
 		"trimmed segment":   {`[{allow: {path: [/admin.]}}]`, "no segment ending in ."},
 		"host header":       {`[{deny: {header: {host: present}}}]`, "matched by the route's host"},
+		"upgrade header":    {`[{deny: {header: {Upgrade: present}}}]`, "removed before the auth request"},
+		"connection header": {`[{deny: {header: {Proxy_Connection: present}}}]`, "hop-by-hop header"},
 		"lowercase country": {`[{allow: {country: [de]}}]`, "no ISO 3166-1"},
 		"bad region":        {`[{allow: {region: [DE]}}]`, "no ISO 3166-2"},
 		"asn needs db":      {`[{allow: {asn: 3320}}]`, "needs geoip.asn"},
@@ -259,6 +261,52 @@ func TestLoad_RuleErrors(t *testing.T) {
 			assert.ErrorContains(t, err, tt.want)
 		})
 	}
+}
+
+func TestLoad_NullValueRejected(t *testing.T) {
+	t.Parallel()
+	// A key written with no value leaves a matcher or a route field unset, which would
+	// silently widen a rule. Each of these must be an error naming the field.
+	tests := map[string]string{
+		"null list matcher":   "lists: {a: [{file: a.txt}]}\nroutes:\n  - name: r\n    rules: [{allow: {path: [/admin], list:}}]\n",
+		"null action":         "routes:\n  - name: r\n    rules: [{allow:}]\n",
+		"null host":           "routes:\n  - name: r\n    host:\n    rules: [{allow: always}]\n",
+		"null not combinator": "routes:\n  - name: r\n    rules: [{allow: {method: [GET], not:}}]\n",
+		"tilde country":       "routes:\n  - name: r\n    rules: [{allow: {path: [/a], country: ~}}]\n",
+	}
+	for name, body := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := load(t, map[string]string{"config.yaml": minimal + body}, nil)
+			require.Error(t, err)
+			assert.ErrorContains(t, err, "has no value")
+		})
+	}
+	// A quoted empty string stays a value (it is not null): it reaches validation, which
+	// rejects an empty matcher value with its own message, not "has no value".
+	_, err := load(t, map[string]string{"config.yaml": minimal +
+		`routes: [{name: r, rules: [{allow: {cidr: [""]}}]}]` + "\n"}, nil)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "has no value")
+}
+
+func TestLoad_ExpandedNullStaysString(t *testing.T) {
+	t.Parallel()
+	// ${VAR} holding a YAML null token must become the string, not disable the field:
+	// an admin token of "null" is a 4-character token, not an empty one.
+	cfg, err := load(t, map[string]string{"config.yaml": minimal +
+		"admin:\n  listen: \"127.0.0.1:9090\"\n  token: ${TOK}\n" +
+		"routes: [{name: r, rules: [{allow: always}]}]\n"},
+		map[string]string{"TOK": "null"})
+	require.NoError(t, err)
+	assert.Equal(t, "null", cfg.Admin.Token)
+
+	// A plain matcher value from a null-token variable is a validation error, not dropped.
+	_, err = load(t, map[string]string{"config.yaml": minimal +
+		"routes:\n  - name: r\n    rules:\n      - allow:\n          path: [/a]\n          cidr: ${NET}\n"},
+		map[string]string{"NET": "~"})
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "cidr")
 }
 
 func TestLoad_RouteAndListErrors(t *testing.T) {

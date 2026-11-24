@@ -337,12 +337,17 @@ gatekeeper is a **long-running** process.
   reference exists; no `use` cycle (reported as `a → b → a`); every route has at least
   one rule; no two routes share a host + path; every matcher has a non-empty value list
   and no empty value (an unset `${VAR:-}` in `equals` would otherwise match an empty
-  header), and `header` is not an empty map (it would match every request); route paths,
+  header), and `header` is not an empty map (it would match every request); no key is
+  written with a null value (a bare `list:`, `host:` or `country: ~` would silently drop
+  the matcher or default the field — checked before `${VAR}` expansion, so a value from a
+  variable is handled by the expander, and a quoted `""` stays a value); route paths,
   `path` and `path_exact` are in the form request paths are matched in (start with `/`,
   no `?#*%\;`, no empty, `.` or `..` segment, no segment ending in a dot or a space, no
   trailing slash in `path_exact`, lowercase with `request.lowercase_paths`), as any other
   form would never match; no `header` matcher on `Host` (net/http keeps it out of the
-  header map; the host is matched by the route); CIDRs in `trusted_proxies` and `cidr`
+  header map; the host is matched by the route) or on a hop-by-hop / `Upgrade` header
+  (the proxy strips those from the auth request, so the rule is dead); CIDRs in
+  `trusted_proxies` and `cidr`
   without host bits (`10.1.2.3/8` is a typo, not `10.0.0.0/8`);
   country codes are two uppercase letters, regions `CC-XXX`; regexes compile; `country`
   needs `geoip.country` or `geoip.city`, `region`/`city` need `geoip.city`, `asn` needs
@@ -369,9 +374,12 @@ gatekeeper is a **long-running** process.
    deny `bad_request` (not needed for `/verify/{route}`).
 4. **Path** (`uri_header`): query removed, percent-decoded once, path parameters removed
    from every segment (`/admin;x=1/y` → `/admin/y`, as servlet containers route),
-   repeated slashes collapsed and a trailing slash removed (`path.Clean`). Denied with
-   `bad_request`, because a backend could read them differently: no leading `/`
-   (absolute URIs), a raw `#`, a decoding error, invalid UTF-8 (overlong `%c0%ae`), a
+   interior repeated slashes collapsed and a trailing slash removed (`path.Clean`).
+   Denied with `bad_request`, because a backend could read them differently: no leading
+   `/` (absolute URIs), a **leading `//`** or `/%2f…` (a network-path reference: a
+   URL-parsing backend reads the next segment as a host and serves the rest, while
+   `path.Clean` would collapse it to one slash), a raw `#`, a decoding error, invalid
+   UTF-8 (overlong `%c0%ae`), a
    control character, a backslash, a percent-encoding left after one decoding (double
    encoding, `%252e`, `%2561`), a `.` or `..` segment, also encoded (`%2e%2e`) or behind
    a parameter (`..;x`): clients resolve dot segments before sending, a backend that
@@ -455,7 +463,11 @@ gatekeeper is a **long-running** process.
   (directory 0700, files 0600), written to a temporary file, synced and renamed.
 - Startup: a file must load; a URL that cannot be fetched uses its cache file; neither →
   startup fails. A cache file without entries counts as none (like an empty response).
-  Runtime: section 6.
+  Runtime: section 6. A file source that had entries and now reads empty (an in-place
+  rewrite caught mid-write, or an incident) keeps its last good table instead of emptying
+  the list (fail closed; warned and counted), until the file has entries again or the
+  next restart. An always-empty file stays allowed. Replace a list file by writing a new
+  file and renaming it over the old one.
 
 ### GeoIP
 - `geoip.country`, `geoip.city`, `geoip.asn`: optional paths to MaxMind DB files with the
@@ -470,6 +482,10 @@ gatekeeper is a **long-running** process.
 - `country` uses the Country database when set, else the City database. A network without
   a `country` takes its `registered_country` (anycast and some provider ranges have only
   that); a `country` rule therefore also matches those ranges.
+- A client address that embeds an IPv4 address — 6to4 (`2002::/16`) or NAT64
+  (`64:ff9b::/96`) — is mapped to that IPv4 address before every lookup, so it is located
+  by its IPv4 data instead of appearing to have none. IPv4-mapped IPv6 is already unmapped
+  by the request layer. The mapping is on lookup, so the tables hold the IPv4 tree once.
 - Files are read into memory for the build, never memory-mapped: an updater that
   rewrites a file in place would otherwise crash the process (SIGBUS).
 - A file that cannot be opened, has the wrong type or has no networks fails startup or
@@ -616,7 +632,16 @@ time.
   nothing, and rules always fit the lists they reference.
 - **Fail closed everywhere:** an untrusted peer, a missing header, an unknown route, a
   panic, an empty config and a failed list all end in deny or in keeping the last good
-  state. A failed list never becomes an empty list (which would open a blocklist).
+  state. A failed list never becomes an empty list (which would open a blocklist); nor
+  does a file source that had entries and now reads empty (an in-place rewrite or
+  incident): it keeps its last good table. A config key written with no value is an error,
+  not a silently dropped matcher, and an expanded `${VAR}` that holds a null token stays a
+  string rather than blanking the field (`admin.token`).
+- **Leading `//` is denied, not collapsed:** `path.Clean` collapses a leading `//` to one
+  slash, but a backend that resolves the request target as a URL reads a leading `//x` as
+  a network-path reference (host `x`, the rest the path) and serves a different path than
+  the one matched. Interior `//` is collapsed as every backend does; only a leading `//`
+  (also `/%2f…`) is refused.
 - **Client IP from the right:** the leftmost `X-Forwarded-For` entry is whatever the
   client sent; only entries added by trusted proxies are trustworthy. `trusted_proxies`
   is required for the same reason. A header with trusted proxies only is denied rather

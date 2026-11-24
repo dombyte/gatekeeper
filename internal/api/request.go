@@ -125,9 +125,10 @@ func invalidHostRune(r rune) bool {
 
 // normalizePath turns the forwarded URI into the path that rules match: query removed,
 // percent-decoded once, path parameters (";x") removed and repeated slashes collapsed.
-// ok is false for anything a backend could read differently: no leading slash, a raw
-// '#', invalid encoding, invalid UTF-8, control characters, backslashes, a
-// percent-encoding left after one decoding (double encoding), "." or ".." segments
+// ok is false for anything a backend could read differently: no leading slash, a
+// leading "//" (a network-path reference), a raw '#', invalid encoding, invalid UTF-8,
+// control characters, backslashes, a percent-encoding left after one decoding (double
+// encoding), "." or ".." segments
 // (clients resolve them before sending; a backend that does not would route the raw path
 // elsewhere) and segments ending in a dot or a space (Windows and IIS drop them:
 // /admin./x is /admin/x there). lower lowercases the result for case-insensitive
@@ -142,14 +143,12 @@ func normalizePath(raw string, lower bool) (string, bool) {
 
 // cleanPath is normalizePath without lowercasing.
 func cleanPath(raw string) (string, bool) {
-	if i := strings.IndexByte(raw, '?'); i >= 0 {
-		raw = raw[:i]
-	}
-	if raw == "" || raw[0] != '/' || strings.IndexByte(raw, '#') >= 0 {
+	raw, ok := originForm(raw)
+	if !ok {
 		return "", false
 	}
 	p, ok := decodePath(raw)
-	if !ok {
+	if !ok || leadingDoubleSlash(p) {
 		return "", false
 	}
 	p = stripPathParams(p)
@@ -158,6 +157,25 @@ func cleanPath(raw string) (string, bool) {
 	}
 	return path.Clean(p), true
 }
+
+// originForm strips the query and reports whether raw is an origin-form path: it starts
+// with a single '/' and carries no raw '#' (a fragment a backend might read as a path).
+func originForm(raw string) (string, bool) {
+	if i := strings.IndexByte(raw, '?'); i >= 0 {
+		raw = raw[:i]
+	}
+	if raw == "" || raw[0] != '/' || strings.IndexByte(raw, '#') >= 0 {
+		return "", false
+	}
+	return raw, true
+}
+
+// leadingDoubleSlash reports a leading "//" (also from "/%2f…" after decoding): a
+// network-path reference. A backend that resolves the target as a URL reads the next
+// segment as a host and serves the rest, while path.Clean would collapse it to one slash,
+// so the matched path would not be what that backend routes. Interior "//" is kept
+// (path.Clean collapses it the same way every backend does).
+func leadingDoubleSlash(p string) bool { return len(p) > 1 && p[1] == '/' }
 
 // decodePath percent-decodes p once; ok is false for an invalid encoding, an encoding
 // left after decoding, invalid UTF-8, a control character or a backslash.
