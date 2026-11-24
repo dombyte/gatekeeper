@@ -91,7 +91,7 @@ func TestNormalizePath(t *testing.T) {
 		"/admin":                    "/admin",
 		"/admin/":                   "/admin",
 		"/admin?x=1":                "/admin",
-		"//admin//users":            "/admin/users",
+		"/admin//users":             "/admin/users",
 		"/admin;jsessionid=1/users": "/admin/users",
 		"/admin;x":                  "/admin",
 		"/a..b/.c/..d":              "/a..b/.c/..d",
@@ -122,6 +122,10 @@ func TestNormalizePath(t *testing.T) {
 		"/x/.../admin", "/admin.;x/users",
 		// Invalid UTF-8 (overlong encodings that some decoders turn into '.' or '/').
 		"/x/%c0%ae%c0%ae/admin", "/x/..%c0%afadmin", "/a%ff",
+		// Leading "//" (and its encoded form) is a network-path reference: a URL-parsing
+		// backend reads the next segment as a host. Interior "//" is kept (collapsed).
+		"//admin//users", "//static/admin", "///static/admin", "/%2fstatic/admin",
+		"/%2Fadmin", "//", "//admin;x/users",
 	} {
 		_, ok := normalizePath(in, false)
 		assert.False(t, ok, "%q", in)

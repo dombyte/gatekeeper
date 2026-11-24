@@ -320,20 +320,39 @@ func (r *Registry) fileSource(src SourceSpec) (*bart.Lite, SourceStatus, error) 
 	if err == nil && st.table != nil && sameFile(st.info, info) {
 		return st.table, st.status, nil
 	}
+	var table *bart.Lite
 	if err == nil {
-		var table *bart.Lite
-		if table, err = loadFile(src.File, info, src.MaxSize); err == nil {
-			st.info, st.table = info, table
-			st.status = SourceStatus{
-				Kind: KindFile, Location: src.File, Up: true,
-				Entries: table.Size(), LastSuccess: r.d.Clock.Now(), Errors: st.status.Errors,
-			}
-			return table, st.status, nil
-		}
+		table, err = loadFile(src.File, info, src.MaxSize)
 	}
-	st.status.Up, st.status.LastError = false, err.Error()
-	st.status.Errors++
-	return nil, st.status, err
+	if err != nil {
+		st.status.Up, st.status.LastError = false, err.Error()
+		st.status.Errors++
+		return nil, st.status, err
+	}
+	return r.applyFile(st, src.File, info, table)
+}
+
+// applyFile stores a freshly loaded file table, or keeps the last good one when the file
+// had entries and now has none (an in-place rewrite or an incident caught mid-write):
+// emptying the list would open a blocklist, so it fails closed and warns. The entries
+// return once the file has data again, or at the next restart; an intentionally emptied
+// list follows the same path, so replace a list file by renaming a new file over it.
+func (r *Registry) applyFile(st *fileState, path string, info os.FileInfo, table *bart.Lite,
+) (*bart.Lite, SourceStatus, error) {
+	if table.Size() == 0 && st.table != nil && st.table.Size() > 0 {
+		r.d.Log.Warn().Str("source", path).
+			Msg("list file is now empty, keeping the last good entries")
+		st.info = info
+		st.status.Up, st.status.LastError = false, errNowEmpty.Error()
+		st.status.Errors++
+		return st.table, st.status, nil
+	}
+	st.info, st.table = info, table
+	st.status = SourceStatus{
+		Kind: KindFile, Location: path, Up: true,
+		Entries: table.Size(), LastSuccess: r.d.Clock.Now(), Errors: st.status.Errors,
+	}
+	return table, st.status, nil
 }
 
 // loadFile parses the list file at path.
@@ -361,3 +380,7 @@ func sameFile(a, b os.FileInfo) bool {
 
 // errNoData is returned for a URL source that could not be fetched and has no cache.
 var errNoData = errors.New("no data: fetch failed and no cached copy")
+
+// errNowEmpty is recorded when a file source that had entries now parses to none; the
+// last good table is kept (see fileSource).
+var errNowEmpty = errors.New("list file became empty, keeping the last good entries")

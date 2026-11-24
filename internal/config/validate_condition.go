@@ -8,6 +8,27 @@ import (
 	"github.com/dombyte/gatekeeper/internal/util"
 )
 
+// hopByHopReason explains why a hop-by-hop header is refused in a matcher.
+const hopByHopReason = "a hop-by-hop header is removed before the auth request"
+
+// forbiddenHeader reports whether a `header` matcher on name is refused, and why. A matcher
+// can never match the host (net/http keeps it out of the header map and the auth request's
+// Host names gatekeeper) or a hop-by-hop / Upgrade header (the reverse proxy strips those
+// from the auth request, so the rule would be dead). Names are compared with '-' and '_'
+// folded and case-insensitively, as the matcher compares them.
+func forbiddenHeader(name string) (string, bool) {
+	switch strings.ReplaceAll(strings.ToLower(name), "_", "-") {
+	case "host":
+		return "the host is matched by the route's host, not by a header matcher", true
+	case "connection", "keep-alive", "proxy-connection", "transfer-encoding", "te", "trailer":
+		return hopByHopReason, true
+	case "upgrade":
+		return "the upgrade header is removed before the auth request", true
+	default:
+		return "", false
+	}
+}
+
 // condition checks a condition and everything below it.
 func (v *validator) condition(file, path string, c *Condition) {
 	if c.Always {
@@ -27,11 +48,8 @@ func (v *validator) condition(file, path string, c *Condition) {
 	}
 	for _, name := range sortedKeys(c.Header) {
 		v.headerName(file, path+".header", name)
-		if strings.EqualFold(name, "Host") {
-			// net/http keeps Host out of the header map, and the auth request's Host
-			// names gatekeeper: a rule on it would never match.
-			v.addf(file, joinPath(path+".header", name),
-				"the host is matched by the route's host, not by a header matcher")
+		if reason, bad := forbiddenHeader(name); bad {
+			v.addf(file, joinPath(path+".header", name), "%s", reason)
 		}
 		v.headerMatch(file, joinPath(path+".header", name), c.Header[name])
 	}

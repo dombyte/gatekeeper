@@ -171,9 +171,34 @@ location = /_gatekeeper {
 
 location / {
     auth_request /_gatekeeper;
+    proxy_set_header Host $host;      # same host the auth request carried (see below)
     proxy_pass   http://app;
 }
 ```
+
+**Send the backend the same host gatekeeper saw.** For a request with an absolute-form
+target (`GET http://a/… HTTP/1.1`) nginx puts the request-line host in `$host` and leaves
+the client's `Host` header in `$http_host`. Use `$host` both as `X-Forwarded-Host` and as
+the backend `Host`; `proxy_set_header Host $http_host` would let gatekeeper decide for one
+host while the backend serves another. Traefik and Caddy use the request-line host for
+both and need nothing here.
+
+**WebSocket and other upgrades are authorised once.** After an HTTP `Upgrade` the proxy
+tunnels bytes and gatekeeper is not asked again, so the first (allowed) request decides
+the whole connection. Forward only the upgrade you mean to allow — do not pass arbitrary
+`Upgrade` values. With nginx, map it instead of forwarding `$http_upgrade` as is:
+
+```nginx
+map $http_upgrade $ws_upgrade    { ~*^websocket$ websocket; default ""; }
+map $http_upgrade $ws_connection { ~*^websocket$ upgrade;   default ""; }
+# in location / that needs WebSocket:
+proxy_set_header Upgrade    $ws_upgrade;
+proxy_set_header Connection $ws_connection;
+```
+
+Passing `Upgrade: $http_upgrade` unfiltered lets a client send `Upgrade: h2c` and, with an
+h2c-capable backend, open an unchecked HTTP/2 connection past the gate. A `header`
+matcher cannot stop it: the proxy does not forward `Upgrade` on the auth request.
 
 ### Caddy (`forward_auth`)
 
@@ -185,6 +210,12 @@ app.example.com {
     reverse_proxy app:80
 }
 ```
+
+Caddy directives such as `handle_path`, `rewrite`, `uri` and `method` run **before**
+`forward_auth`, so gatekeeper sees the already-rewritten request, not the one the client
+sent (Traefik's `stripPrefix` ahead of the middleware does the same). Write rules against
+the rewritten path, or keep `forward_auth` ahead of any rewrite, so the path gatekeeper
+decides is the path the backend serves.
 
 ### Behind a CDN or load balancer
 
@@ -295,12 +326,24 @@ gatekeeper version
   host names with dots (DNS rebinding from a browser): scrape by IP or container name,
   or set a token. Cross-origin browser POSTs are always refused.
 - Remote lists must use `https://`; certificates are always verified.
-- Paths are normalised once (query, percent-decoding, `//`, `;params`); paths a backend
-  could read differently (`.`/`..` segments, segments ending in a dot or a space, a raw
-  `#`, backslashes, double encoding, invalid UTF-8, control characters) and repeated
-  host, URI or method headers are denied, as are hosts with an empty label
-  (`.example.com`). For case-insensitive backends set `request.lowercase_paths: true`;
-  rule paths must then be lowercase.
+- Paths are normalised once (query, percent-decoding, interior `//`, `;params`); paths a
+  backend could read differently (`.`/`..` segments, a **leading `//`** or `/%2f…`
+  network-path reference, segments ending in a dot or a space, a raw `#`, backslashes,
+  double encoding, invalid UTF-8, control characters) and repeated host, URI or method
+  headers are denied, as are hosts with an empty label (`.example.com`). For
+  case-insensitive backends set `request.lowercase_paths: true`; rule paths must then be
+  lowercase.
+- Configuration fails closed: a key written with no value (`list:` with its entries
+  commented out, a bare `host:`) is an error, not a silently dropped matcher; a `${VAR}`
+  that holds `null` stays the string, it does not blank `admin.token`. A list file that
+  had entries and now reads empty keeps its last good entries (replace a list file by
+  writing a new file and renaming it over the old one).
+- A `header` matcher may not name the host or a hop-by-hop/`Upgrade` header: the proxy
+  does not forward those on the auth request, so such a rule would be dead.
+- GeoIP locates a client reaching an IPv6 service over 6to4 or NAT64 by its embedded IPv4
+  address. An address the database has no data for still matches no `country`/`asn`, so a
+  `deny: {country: […]}` allow-list does not cover unknown addresses; prefer
+  `deny: {not: {country: […]}}` to deny what you cannot place.
 - Protect a host as a whole: a route for `admin.example.com` + `/admin` next to a
   permissive `*.example.com` lets every other spelling of the path (`/Admin`, Unicode
   look-alikes) through to the permissive route. Give the protected host its own route

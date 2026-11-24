@@ -41,11 +41,64 @@ func readNode(path string) (*yaml.Node, error) {
 // and decodes it into out. All problems are returned, each naming file and path.
 func decodeStrict(file string, n *yaml.Node, out any, getenv func(string) string) []error {
 	errs := unknownKeys(n, reflect.TypeOf(out), "")
+	errs = append(errs, nullValues(n, "")...)
 	errs = append(errs, expandNode(n, getenv, "")...)
 	if err := n.Decode(out); err != nil {
 		errs = append(errs, decodeErrors(err, n)...)
 	}
 	return inFile(file, errs)
+}
+
+// nullValues reports every explicit null value below n (a bare "key:", "key: ~" or
+// "key: null"), with its field path. A null leaves the field unset, so a matcher or a
+// route field written that way is silently dropped and a rule matches more than it
+// reads (allow: {path: [/admin], list:} would allow everyone). Fail closed by refusing
+// it. It runs before ${VAR} expansion, so a value from a variable is handled by
+// expandScalar instead; an explicit empty string ("") is quoted and stays a value.
+func nullValues(n *yaml.Node, path string) []error {
+	n = resolveAlias(n)
+	switch n.Kind {
+	case yaml.MappingNode:
+		return nullMapValues(n, path)
+	case yaml.SequenceNode:
+		return nullSeqValues(n, path)
+	case yaml.ScalarNode:
+		return nullScalar(n, path)
+	default:
+		return nil
+	}
+}
+
+// nullMapValues checks every value of mapping n; top-level x- keys (anchors) are skipped.
+func nullMapValues(n *yaml.Node, path string) []error {
+	var errs []error
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		key, value := n.Content[i], n.Content[i+1]
+		if path == "" && strings.HasPrefix(key.Value, "x-") {
+			continue
+		}
+		errs = append(errs, nullValues(value, joinPath(path, key.Value))...)
+	}
+	return errs
+}
+
+// nullSeqValues checks every entry of sequence n.
+func nullSeqValues(n *yaml.Node, path string) []error {
+	var errs []error
+	for i, c := range n.Content {
+		errs = append(errs, nullValues(c, indexPath(path, i))...)
+	}
+	return errs
+}
+
+// nullScalar reports an explicit null scalar (a plain null token, not a quoted "").
+func nullScalar(n *yaml.Node, path string) []error {
+	if path == "" || n.Style != 0 || !isNullToken(n.Value) {
+		return nil
+	}
+	return []error{&FieldError{Path: path, Problem: fmt.Sprintf(
+		"has no value (line %d): remove the key or give it a value "+
+			`(write "" for an empty string)`, n.Line)}}
 }
 
 // inFile sets the file of every FieldError in errs and wraps the others.
@@ -254,10 +307,28 @@ func expandScalar(n *yaml.Node, getenv func(string) string, path string) []error
 	if v != n.Value {
 		n.Value = v
 		if n.Style == 0 {
-			n.Tag = ""
+			// A plain scalar is re-typed after expansion so "${PORT}" can fill a number.
+			// A value that would resolve to YAML null (null, ~, empty) must stay a string:
+			// otherwise "${TOKEN}" with TOKEN=null would silently disable the admin token,
+			// and an expanded matcher value would be dropped instead of validated.
+			if isNullToken(v) {
+				n.Tag = "!!str"
+			} else {
+				n.Tag = ""
+			}
 		}
 	}
 	return errs
+}
+
+// isNullToken reports whether s is a YAML scalar that resolves to null.
+func isNullToken(s string) bool {
+	switch s {
+	case "", "~", "null", "Null", "NULL":
+		return true
+	default:
+		return false
+	}
 }
 
 // expand replaces $VAR and ${VAR} with getenv(VAR); ${VAR:-default} uses default when

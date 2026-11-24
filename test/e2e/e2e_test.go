@@ -90,7 +90,10 @@ func TestDecisions(t *testing.T) {
 			get("198.18.0.1", "api.test", "/a/%252e%252e/x"), 403,
 		},
 		{"path parameters removed", get("198.18.0.1", "api.test", "/internal;jsessionid=1"), 403},
-		{"repeated slashes collapsed", get("198.18.0.1", "api.test", "//internal"), 403},
+		{"interior repeated slashes collapsed", get("198.18.0.1", "api.test", "/internal//x"), 403},
+		{"leading // is a bad request", get("198.18.0.1", "api.test", "//internal"), 403},
+		// A leading // used to collapse to /public and reach the open route; now denied.
+		{"leading // network-path reference", get("198.18.0.1", "other.test", "//public"), 403},
 		{"backslash is a bad request", get("198.18.0.1", "api.test", `/x\..\internal`), 403},
 		{
 			"absolute URI is a bad request",
