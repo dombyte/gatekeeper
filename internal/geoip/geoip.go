@@ -1,0 +1,401 @@
+// Package geoip loads MaxMind DB files (MaxMind GeoLite2/GeoIP2, DB-IP Lite) into
+// bart tables: country codes, city locations and AS numbers. The files are read once per
+// change and closed; a lookup is one table walk without allocation.
+package geoip
+
+import (
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/gaissmai/bart"
+	"github.com/oschwald/maxminddb-golang/v2"
+
+	"github.com/dombyte/gatekeeper/internal/util"
+)
+
+// Database kinds.
+const (
+	KindCountry = "country"
+	KindCity    = "city"
+	KindASN     = "asn"
+)
+
+var (
+	// ErrWrongType is returned for a file whose database type does not match its key.
+	ErrWrongType = errors.New("geoip: wrong database type")
+	// ErrNoNetworks is returned for a file without usable networks.
+	ErrNoNetworks = errors.New("geoip: no networks with data")
+)
+
+// Info describes a loaded database.
+type Info struct {
+	// Kind is KindCountry, KindCity or KindASN.
+	Kind string
+	// Path is the file.
+	Path string
+	// DatabaseType is the type from the file's metadata, e.g. GeoLite2-City.
+	DatabaseType string
+	// BuildTime is the build date from the file's metadata.
+	BuildTime time.Time
+	// Networks is the number of networks in the table.
+	Networks int
+}
+
+// Location is one distinct place of a City database.
+type Location struct {
+	// Country is the packed country code (util.PackCountry), 0 if unknown.
+	Country uint16
+	// Region is the ISO 3166-2 code of the first subdivision (DE-BY), or "".
+	Region string
+	// City is the lowercased English city name, or "".
+	City string
+}
+
+// CountryDB maps networks to packed country codes.
+type CountryDB struct {
+	table *bart.Table[uint16]
+	info  Info
+}
+
+// CityDB maps networks to locations.
+type CityDB struct {
+	table     *bart.Table[uint32]
+	locations []Location
+	info      Info
+}
+
+// ASNDB maps networks to AS numbers.
+type ASNDB struct {
+	table *bart.Table[uint32]
+	info  Info
+}
+
+// countryRecord holds the fields read from Country and City records.
+type countryRecord struct {
+	Country struct {
+		ISOCode string `maxminddb:"iso_code"`
+	} `maxminddb:"country"`
+	RegisteredCountry struct {
+		ISOCode string `maxminddb:"iso_code"`
+	} `maxminddb:"registered_country"`
+}
+
+// code returns the packed country, falling back to the registered country (anycast and
+// some provider networks have only that).
+func (r *countryRecord) code() uint16 {
+	if c, ok := util.PackCountry(r.Country.ISOCode); ok {
+		return c
+	}
+	c, _ := util.PackCountry(r.RegisteredCountry.ISOCode)
+	return c
+}
+
+// cityRecord holds the fields read from City records.
+type cityRecord struct {
+	countryRecord
+	Subdivisions []struct {
+		ISOCode string `maxminddb:"iso_code"`
+	} `maxminddb:"subdivisions"`
+	City struct {
+		Names struct {
+			EN string `maxminddb:"en"`
+		} `maxminddb:"names"`
+	} `maxminddb:"city"`
+}
+
+// location returns the record's location.
+func (r *cityRecord) location() Location {
+	loc := Location{Country: r.code(), City: strings.ToLower(r.City.Names.EN)}
+	if len(r.Subdivisions) > 0 && r.Subdivisions[0].ISOCode != "" && loc.Country != 0 {
+		loc.Region = util.UnpackCountry(loc.Country) + "-" + r.Subdivisions[0].ISOCode
+	}
+	return loc
+}
+
+// offsetCache maps the data offset of a record to its decoded value.
+type offsetCache map[uintptr]uint32
+
+// asnRecord holds the field read from ASN records.
+type asnRecord struct {
+	Number uint32 `maxminddb:"autonomous_system_number"`
+}
+
+// LoadCountry builds the country table from the Country (or City) database at path.
+func LoadCountry(path string) (*CountryDB, error) {
+	db := &CountryDB{table: new(bart.Table[uint16])}
+	info, err := build(path, KindCountry, func(res maxminddb.Result, cache offsetCache) error {
+		v, err := decodeCached(res, cache, func() (uint32, error) {
+			var rec countryRecord
+			err := res.Decode(&rec)
+			return uint32(rec.code()), err
+		})
+		if err == nil && v != 0 {
+			db.table.Insert(res.Prefix(), uint16(v)) // #nosec G115 -- a packed code fits
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	db.info = info
+	db.info.Networks = db.table.Size()
+	return db, checkNetworks(db.info)
+}
+
+// LoadCity builds the location table from the City database at path.
+func LoadCity(path string) (*CityDB, error) {
+	db := &CityDB{table: new(bart.Table[uint32])}
+	index := map[Location]uint32{}
+	info, err := build(path, KindCity, func(res maxminddb.Result, cache offsetCache) error {
+		id, err := decodeCached(res, cache, func() (uint32, error) {
+			var rec cityRecord
+			if err := res.Decode(&rec); err != nil {
+				return 0, err
+			}
+			return db.locationID(index, rec.location()), nil
+		})
+		if err == nil {
+			db.table.Insert(res.Prefix(), id)
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	db.info = info
+	db.info.Networks = db.table.Size()
+	return db, checkNetworks(db.info)
+}
+
+// locationID returns the ID of loc, adding it when new.
+func (d *CityDB) locationID(index map[Location]uint32, loc Location) uint32 {
+	if id, ok := index[loc]; ok {
+		return id
+	}
+	id := uint32(len(d.locations)) // #nosec G115 -- far fewer than 2^32 locations
+	d.locations = append(d.locations, loc)
+	index[loc] = id
+	return id
+}
+
+// LoadASN builds the AS number table from the ASN database at path.
+func LoadASN(path string) (*ASNDB, error) {
+	db := &ASNDB{table: new(bart.Table[uint32])}
+	info, err := build(path, KindASN, func(res maxminddb.Result, cache offsetCache) error {
+		n, err := decodeCached(res, cache, func() (uint32, error) {
+			var rec asnRecord
+			err := res.Decode(&rec)
+			return rec.Number, err
+		})
+		if err == nil && n != 0 {
+			db.table.Insert(res.Prefix(), n)
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	db.info = info
+	db.info.Networks = db.table.Size()
+	return db, checkNetworks(db.info)
+}
+
+// build reads the database at path, checks its type and calls insert for every network
+// with data. Records shared by many networks are decoded once (cache by data offset).
+// The file is read into memory, not mapped: an updater that rewrites it in place would
+// crash a mapping process (SIGBUS) or feed it half-written data.
+func build(path, kind string, insert func(maxminddb.Result, offsetCache) error) (Info, error) {
+	data, err := os.ReadFile(path) // #nosec G304 -- GeoIP files are chosen by the operator
+	if err != nil {
+		return Info{}, fmt.Errorf("geoip: read %s: %w", path, err)
+	}
+	r, err := maxminddb.OpenBytes(data)
+	if err != nil {
+		return Info{}, fmt.Errorf("geoip: open %s: %w", path, err)
+	}
+	defer func() { _ = r.Close() }()
+	info := Info{
+		Kind: kind, Path: path, DatabaseType: r.Metadata.DatabaseType,
+		BuildTime: time.Unix(int64(r.Metadata.BuildEpoch), 0).UTC(),
+	} // #nosec G115 -- epoch seconds
+	if !matchesKind(info.DatabaseType, kind) {
+		return Info{}, fmt.Errorf("%w: %s is %q, not a %s database", ErrWrongType, path,
+			info.DatabaseType, kind)
+	}
+	cache := offsetCache{}
+	for res := range r.Networks() {
+		if err := res.Err(); err != nil {
+			return Info{}, fmt.Errorf("geoip: read %s: %w", path, err)
+		}
+		if err := insert(res, cache); err != nil {
+			return Info{}, fmt.Errorf("geoip: decode %s: %w", path, err)
+		}
+	}
+	return info, nil
+}
+
+// decodeCached returns the value for the record of res, decoding it only the first time
+// its offset is seen.
+func decodeCached(res maxminddb.Result, cache offsetCache,
+	decode func() (uint32, error),
+) (uint32, error) {
+	off := res.Offset()
+	if v, ok := cache[off]; ok {
+		return v, nil
+	}
+	v, err := decode()
+	if err != nil {
+		return 0, err
+	}
+	cache[off] = v
+	return v, nil
+}
+
+// matchesKind reports whether a database type (GeoLite2-City, DBIP-Country-Lite, …)
+// provides kind. A City database also provides countries.
+func matchesKind(dbType, kind string) bool {
+	t := strings.ToLower(dbType)
+	switch kind {
+	case KindCountry:
+		return strings.Contains(t, "country") || strings.Contains(t, "city")
+	case KindCity:
+		return strings.Contains(t, "city")
+	default:
+		return strings.Contains(t, "asn")
+	}
+}
+
+// checkNetworks fails for a database without usable networks.
+func checkNetworks(info Info) error {
+	if info.Networks == 0 {
+		return fmt.Errorf("%w: %s", ErrNoNetworks, info.Path)
+	}
+	return nil
+}
+
+// Data combines the configured databases; any of them MAY be missing (no data). It
+// implements the lookups the policy needs and is never modified after construction.
+type Data struct {
+	country *CountryDB
+	city    *CityDB
+	asn     *ASNDB
+}
+
+// NewData combines the databases; nil means not configured.
+func NewData(country *CountryDB, city *CityDB, asn *ASNDB) *Data {
+	return &Data{country: country, city: city, asn: asn}
+}
+
+// canonical maps an IPv6 address that embeds an IPv4 address to that IPv4 address, so a
+// client reaching an IPv6 service over 6to4 (2002::/16) or NAT64 (64:ff9b::/96) is
+// located by its IPv4 data. MaxMind reserves these ranges for the embedded address
+// (they are the "aliased" networks its reader resolves); the tables built here hold the
+// IPv4 tree once, so the mapping happens on lookup instead of in the table. IPv4-mapped
+// IPv6 (::ffff:0:0/96) is already unmapped by the request layer; Unmap here is defensive.
+func canonical(ip netip.Addr) netip.Addr {
+	ip = ip.Unmap()
+	if ip.Is4() {
+		return ip
+	}
+	a := ip.As16()
+	switch {
+	case a[0] == 0x20 && a[1] == 0x02: // 2002::/16 (6to4): IPv4 in bytes 2–5
+		return netip.AddrFrom4([4]byte{a[2], a[3], a[4], a[5]})
+	case isNAT64(a): // 64:ff9b::/96: IPv4 in the last 4 bytes
+		return netip.AddrFrom4([4]byte{a[12], a[13], a[14], a[15]})
+	default:
+		return ip
+	}
+}
+
+// isNAT64 reports whether a is in the well-known NAT64 prefix 64:ff9b::/96.
+func isNAT64(a [16]byte) bool {
+	prefix := [12]byte{0x00, 0x64, 0xff, 0x9b}
+	return [12]byte(a[:12]) == prefix
+}
+
+// Country returns the packed country of ip from the Country database, else from the
+// City database.
+func (d *Data) Country(ip netip.Addr) (uint16, bool) {
+	ip = canonical(ip)
+	if d.country != nil {
+		return d.country.table.Lookup(ip)
+	}
+	if d.city != nil {
+		if id, ok := d.city.table.Lookup(ip); ok {
+			c := d.city.locations[id].Country
+			return c, c != 0
+		}
+	}
+	return 0, false
+}
+
+// HasCountry reports whether country lookups are possible.
+func (d *Data) HasCountry() bool { return d.country != nil || d.city != nil }
+
+// Location returns the location ID of ip (City database).
+func (d *Data) Location(ip netip.Addr) (uint32, bool) {
+	if d.city == nil {
+		return 0, false
+	}
+	return d.city.table.Lookup(canonical(ip))
+}
+
+// Locations returns all locations; a location ID indexes this slice. Do not modify it.
+func (d *Data) Locations() []Location {
+	if d.city == nil {
+		return nil
+	}
+	return d.city.locations
+}
+
+// LocationCount returns the number of locations (IDs are 0 … LocationCount-1).
+func (d *Data) LocationCount() int { return len(d.Locations()) }
+
+// LocationInfo returns the packed country, region and lowercased city of a location.
+func (d *Data) LocationInfo(id uint32) (country uint16, region, city string) {
+	loc := d.city.locations[id]
+	return loc.Country, loc.Region, loc.City
+}
+
+// ASN returns the AS number of ip (ASN database).
+func (d *Data) ASN(ip netip.Addr) (uint32, bool) {
+	if d.asn == nil {
+		return 0, false
+	}
+	return d.asn.table.Lookup(canonical(ip))
+}
+
+// Infos returns the descriptions of the loaded databases.
+func (d *Data) Infos() []Info {
+	var out []Info
+	if d.country != nil {
+		out = append(out, d.country.info)
+	}
+	if d.city != nil {
+		out = append(out, d.city.info)
+	}
+	if d.asn != nil {
+		out = append(out, d.asn.info)
+	}
+	return out
+}
+
+// fileID identifies a file version for change detection.
+type fileID struct {
+	info os.FileInfo
+}
+
+// same reports whether the file at path is still the version recorded in f.
+func (f fileID) same(path string) bool {
+	if f.info == nil {
+		return false
+	}
+	now, err := os.Stat(path)
+	return err == nil && os.SameFile(f.info, now) && now.Size() == f.info.Size() &&
+		now.ModTime().Equal(f.info.ModTime())
+}

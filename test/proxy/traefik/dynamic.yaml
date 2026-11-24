@@ -1,0 +1,35 @@
+# Traefik routers: /open/ without auth, /app/ with gatekeeper (README "Traefik").
+#
+# The entrypoint trusts the test client's forwarded headers (it plays the CDN), as behind
+# a CDN: strip-forwarded removes the client's X-Forwarded-Host/-Uri/-Method, so
+# forwardAuth sets the real ones (README "Behind a CDN or load balancer").
+#
+# The /open/ router exists only to measure the proxy without gatekeeper. Do not copy it:
+# a router without the middleware on the same host is a way around it (/open/..%2fapp/).
+http:
+  middlewares:
+    strip-forwarded:
+      headers:
+        customRequestHeaders:
+          X-Forwarded-Host: ""
+          X-Forwarded-Uri: ""
+          X-Forwarded-Method: ""
+    gatekeeper:
+      forwardAuth:
+        address: http://gatekeeper:8080/verify
+        trustForwardHeader: true
+  routers:
+    open:
+      entryPoints: [web]
+      rule: PathPrefix(`/open/`)
+      service: backend
+    app:
+      entryPoints: [web]
+      rule: PathPrefix(`/app/`)
+      middlewares: [strip-forwarded, gatekeeper]
+      service: backend
+  services:
+    backend:
+      loadBalancer:
+        servers:
+          - url: http://backend:80

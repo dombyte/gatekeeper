@@ -5,44 +5,158 @@
     "dockerfile",
     "docker-compose",
     "github-actions",
-    "npm"
+    "custom.regex"
   ],
   "extends": [
     "config:recommended",
     ":dependencyDashboard",
     ":enableVulnerabilityAlertsWithLabel('security')",
-    ":preserveSemverRanges",
     ":rebaseStalePrs",
-    "group:recommended"
+    "group:recommended",
+    ":semanticCommits",
+    "helpers:pinGitHubActionDigests"
   ],
-  "labels": ["renovate"],
+  "labels": [
+    "renovate"
+  ],
   "ignoreUnstable": true,
+  "timezone": "Europe/Berlin",
+  "minimumReleaseAge": "3 days",
+  "automergeType": "pr",
+  "automergeStrategy": "merge-commit",
+  "platformAutomerge": false,
+  "automergeSchedule": [
+    "* 0-5 * * *"
+  ],
   "packageRules": [
     {
-      "matchManagers": ["gomod"],
-      "groupName": "Go dependencies"
+      "matchManagers": [
+        "gomod"
+      ],
+      "groupName": "Go dependencies",
+      "postUpdateOptions": [
+        "gomodTidy"
+      ]
     },
     {
-      "matchManagers": ["gomod"],
-      "matchDepTypes": ["golang"],
-      "postUpdateOptions": ["gomodTidy"]
+      "description": "Non-major updates merge by themselves once the required checks pass, only within automergeSchedule",
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "digest",
+        "pin",
+        "pinDigest"
+      ],
+      "automerge": true
     },
     {
-      "matchManagers": ["dockerfile"],
-      "groupName": "Docker images"
+      "description": "A Go major version is a new module path (mockery/v3 -> mockery/v4) and needs code changes; update by hand",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "enabled": false
     },
     {
-      "matchManagers": ["docker-compose"],
-      "groupName": "Docker Compose"
+      "description": "golangci-lint majors change the .golangci.yml format; upgrade by hand",
+      "matchManagers": [
+        "custom.regex"
+      ],
+      "matchPackageNames": [
+        "golangci/golangci-lint"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "enabled": false
     },
     {
-      "matchManagers": ["github-actions"],
+      "description": "goreleaser majors change the .goreleaser.yaml format; upgrade by hand",
+      "matchManagers": [
+        "custom.regex"
+      ],
+      "matchPackageNames": [
+        "goreleaser/goreleaser"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "The example deployment follows the project's own image at :latest on purpose",
+      "matchManagers": [
+        "docker-compose"
+      ],
+      "matchPackageNames": [
+        "ghcr.io/dombyte/gatekeeper"
+      ],
+      "enabled": false
+    },
+    {
+      "matchManagers": [
+        "dockerfile"
+      ],
+      "groupName": "Docker base images"
+    },
+    {
+      "description": "nginx, Traefik and Caddy of the end-to-end and benchmark setup (test/proxy/compose.yaml) in one PR",
+      "matchManagers": [
+        "docker-compose"
+      ],
+      "matchFileNames": [
+        "test/proxy/**"
+      ],
+      "groupName": "Test reverse proxies"
+    },
+    {
+      "matchManagers": [
+        "github-actions"
+      ],
       "groupName": "GitHub Actions"
     }
   ],
+  "customManagers": [
+    {
+      "description": "golangci-lint version pinned in the CI action (`version: vX.Y`); the github-actions manager only tracks the action itself",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/.+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "golangci/golangci-lint-action@\\S+\\s+with:\\s+version:\\s*(?<currentValue>v\\d+\\.\\d+(?:\\.\\d+)?)"
+      ],
+      "depNameTemplate": "golangci/golangci-lint",
+      "datasourceTemplate": "github-releases",
+      "versioningTemplate": "semver-coerced"
+    },
+    {
+      "description": "goreleaser version pinned in the release action (`version: vX.Y.Z`); the github-actions manager only tracks the action itself",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/.+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "goreleaser/goreleaser-action@\\S+\\s+with:\\s+distribution:\\s*goreleaser\\s+version:\\s*(?<currentValue>v\\d+\\.\\d+\\.\\d+)"
+      ],
+      "depNameTemplate": "goreleaser/goreleaser",
+      "datasourceTemplate": "github-releases",
+      "versioningTemplate": "semver"
+    }
+  ],
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": [
+      "before 6am on monday"
+    ]
+  },
   "vulnerabilityAlerts": {
     "enabled": true,
-    "labels": ["security"]
+    "labels": [
+      "security"
+    ]
   },
   "separateMinorPatch": true,
   "stopUpdatingLabel": "renovate/stop_updating"

@@ -1,125 +1,111 @@
 name: Checks
 
-
 on:
+  workflow_call: # reused by release.yml so a tag only ships after the checks pass
   push:
     branches: [main]
   pull_request:
-    types: [opened, edited, synchronize, ready_for_review, reopened]
+    types: [opened, synchronize, ready_for_review, reopened]
+
+concurrency: # a newer push to a PR cancels its superseded run; main and tags always finish
+  group: checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
-  validate:
-    name: Quick Validation
+  # A push to main that is the merge commit of a PR skips the checks: the PR already
+  # ran them. Direct pushes, PRs and release tags always run.
+  gate:
+    name: Gate
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+    steps:
+      - id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=true
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+            merged=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+              --jq "[.[] | select(.merge_commit_sha == \"$GITHUB_SHA\")] | length") || merged=0
+            if [ "$merged" -gt 0 ]; then run=false; fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+  go:
+    name: Build, test, deadcode, govulncheck
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
 
-      - name: Set up Go
-        uses: actions/setup-go@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
-      - name: Download dependencies
-        run: go mod download
-
       - name: Verify module tidiness
-        run: go mod tidy && git diff --exit-code
+        run: go mod tidy && git diff --exit-code go.mod go.sum
 
-      - name: Build all packages
+      - name: Build
         run: go build ./...
 
-      - name: Run tests
-        run: go test -v ./...
+      - name: Test (race)
+        run: go test -race -cover ./...
+
+      - name: Dead code
+        run: |
+          DEAD=$(go tool deadcode -test ./...)
+          if [ -n "$DEAD" ]; then echo "$DEAD"; exit 1; fi
+
+      - name: Vulnerabilities
+        run: go tool govulncheck ./...
+
+      - name: Mocks up to date
+        run: |
+          go tool mockery
+          git diff --exit-code -- '*/mocks/*'
 
   golangci-lint:
     name: golangci-lint
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
 
-      - name: Set up Go
-        uses: actions/setup-go@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
-      - name: Run golangci-lint with all linters
-        uses: golangci/golangci-lint-action@v9
+      # Lint + formatting (gofumpt, goimports) from .golangci.yml; covers function
+      # length, complexity, magic numbers, global state and the panic policy.
+      - uses: golangci/golangci-lint-action@v9
         with:
-          version: latest
-          args: --timeout=5m
+          version: v2.15.0
+          args: --config .golangci.yml
 
-  # Function length check (< 40 lines)
-  function-length:
-    name: Function Length Check
+  # The binary from the outside (test/e2e) and behind real reverse proxies (test/proxy).
+  # Not a required check: Docker image pulls can fail for reasons outside the code.
+  e2e:
+    name: End-to-end
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
 
-      - name: Check function lengths
-        run: |
-          echo "Checking for functions exceeding 40 lines..."
-          LONG_FUNCS=$(awk '
-            FNR == 1 {
-              in_func=0
-              lines=0
-            }
-            /^func / {
-              if (in_func && lines > 40) {
-                print FILENAME ": line " start_line ": function is " lines " lines (> 40)"
-              }
-              in_func=1
-              start_line=FNR
-              lines=1
-              next
-            }
-            in_func { lines++ }
-            END {
-              if (in_func && lines > 40) {
-                print FILENAME ": line " start_line ": function is " lines " lines (> 40)"
-              }
-            }
-          ' $(find . -name "*.go" -not -path "./test/*" -not -path "./mocks/*" -not -path "./.git/*" -not -path "./vendor/*" -not -name "*_test.go") 2>/dev/null || true)
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
 
-          if [ -n "$LONG_FUNCS" ]; then
-            echo "$LONG_FUNCS"
-            echo "::error::Functions exceed 40 line limit"
-            exit 1
-          fi
-          echo "All functions are under 40 lines"
+      - name: Binary (real processes, race detector)
+        run: make e2e
 
-
-
-  custom-compliance:
-    name: Custom Compliance Checks
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-
-      - name: Check for global state
-        run: |
-          echo "Checking for package-level global state (excluding cmd/)..."
-          GLOBAL_VARS=$(grep -rn "^var [a-z]" --include="*.go" . | grep -v "_test.go" | grep -v "// " | grep -v "mock" | grep -v "cmd/" | grep -v "^var [a-z].*=.*$" || true)
-          if [ -n "$GLOBAL_VARS" ]; then
-            echo "::error::Found package-level global state:"
-            echo "$GLOBAL_VARS"
-            exit 1
-          fi
-          echo "No package-level global state found"
-
-      - name: Check for panic usage
-        run: |
-          echo "Checking for panic usage (excluding tests and recovery)..."
-          PANICS=$(grep -rn "panic(" --include="*.go" . | grep -v "_test.go" | grep -v "recover" | grep -v "// " || true)
-          if [ -n "$PANICS" ]; then
-            echo "::error::Found panic calls (only allowed in startup):"
-            echo "$PANICS"
-            exit 1
-          fi
-          echo "No runtime panics found"
+      - name: Through nginx, Traefik and Caddy
+        run: test/proxy/run.sh

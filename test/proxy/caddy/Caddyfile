@@ -1,0 +1,24 @@
+# Caddy with forward_auth (README "Caddy").
+{
+	admin off
+	auto_https off
+	servers {
+		# The test client plays the edge and sets X-Forwarded-For.
+		trusted_proxies static private_ranges
+		client_ip_headers X-Forwarded-For
+	}
+}
+
+:80 {
+	handle /open/* {
+		reverse_proxy backend:80
+	}
+	handle /app/* {
+		forward_auth gatekeeper:8080 {
+			uri /verify
+			# trusted_proxies keeps the client's X-Forwarded-Host otherwise.
+			header_up X-Forwarded-Host {host}
+		}
+		reverse_proxy backend:80
+	}
+}

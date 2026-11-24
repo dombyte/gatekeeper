@@ -1,0 +1,79 @@
+# End-to-end and benchmark setup: gatekeeper as forward auth behind nginx, Traefik and
+# Caddy, each in front of the same static backend. Run it with test/proxy/run.sh.
+#
+# Every proxy serves /open/* without auth and /app/* with gatekeeper. The proxies trust
+# X-Forwarded-For from the test client (it plays the edge), so a test can choose the
+# client IP; gatekeeper trusts the private ranges of the Docker network.
+name: gatekeeper-proxy-test
+
+x-server: &server
+  cpuset: "${SERVER_CPUS:-0-3}"
+  restart: "no"
+
+# Traefik's forwardAuth keeps only 2 idle connections to the auth service (Go's
+# http.DefaultTransport), and nginx closes its upstream connection after a deny with a
+# body (auth_request does not read it): under load both open a new TCP connection per
+# auth request. Without TIME_WAIT reuse the proxy runs out of local ports after about
+# 28 000 requests and stalls. Production setups with high request rates need the same.
+x-proxy-sysctls: &proxy-sysctls
+  net.ipv4.tcp_tw_reuse: 1
+  net.ipv4.ip_local_port_range: "1024 65535"
+
+services:
+  gatekeeper:
+    <<: *server
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    volumes:
+      - ./gatekeeper/config.yaml:/etc/gatekeeper/config.yaml:ro
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/gatekeeper", "healthcheck"]
+      interval: 1s
+      retries: 30
+
+  backend:
+    <<: *server
+    image: nginx:1.31.8-alpine
+    volumes:
+      - ./backend/nginx.conf:/etc/nginx/nginx.conf:ro
+
+  nginx:
+    <<: *server
+    image: nginx:1.31.8-alpine
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    sysctls: *proxy-sysctls
+    ports: ["127.0.0.1:${NGINX_PORT:-18081}:80"]
+    depends_on: { gatekeeper: { condition: service_healthy }, backend: { condition: service_started } }
+
+  traefik:
+    <<: *server
+    image: traefik:v3.7.18
+    command: ["--configFile=/etc/traefik/traefik.yaml"]
+    volumes:
+      - ./traefik:/etc/traefik:ro
+    sysctls: *proxy-sysctls
+    ports: ["127.0.0.1:${TRAEFIK_PORT:-18082}:80"]
+    depends_on: { gatekeeper: { condition: service_healthy }, backend: { condition: service_started } }
+
+  caddy:
+    <<: *server
+    image: caddy:2.11.9-alpine
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+    sysctls: *proxy-sysctls
+    ports: ["127.0.0.1:${CADDY_PORT:-18083}:80"]
+    depends_on: { gatekeeper: { condition: service_healthy }, backend: { condition: service_started } }
+
+  # The load generator (go build ./test/bench, static) on the same network, pinned to
+  # other CPUs than the servers. Only started by run.sh --bench.
+  bench:
+    image: nginx:1.31.8-alpine
+    profiles: [bench]
+    cpuset: "${LOAD_CPUS:-4-7}"
+    user: "${BENCH_UID:-1000}:${BENCH_GID:-1000}"
+    entrypoint: ["/bench"]
+    volumes:
+      - ./bin/bench:/bench:ro
+      - "${BENCH_OUT:-./bin}:/out"

@@ -1,2 +1,13 @@
+# Build output
+/gatekeeper
+/dist/
+
+# Local config, data and logs
+/config/
+/data/
+*.log
+*.log.gz
+log.json
+
+# Reference material
 reff/
-gatekeeper

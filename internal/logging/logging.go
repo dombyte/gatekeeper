@@ -1,94 +1,95 @@
-// Package logging provides centralized logging configuration for the gatekeeper.
-// It sets up zerolog with configurable output, format, level, and log rotation.
-// This package ensures consistent logging across all components with proper context.
+// Package logging creates the zerolog logger of the process: level, JSON or console
+// format, stdout or a file with size-based rotation. It never touches zerolog's global
+// logger or settings.
 package logging
 
 import (
+	"errors"
+	"fmt"
 	"io"
-	"os"
 	"strings"
+	"time"
 
 	"github.com/DeRuina/timberjack"
-	"github.com/dombyte/gatekeeper/internal/config/static"
 	"github.com/rs/zerolog"
-	"github.com/rs/zerolog/log"
 )
 
-// SetupLogger sets up the logger based on the provided log configuration.
-// It configures log level, output destination (stdout or file), and format (JSON or console).
-// If a file path is provided, it sets up log rotation with the specified parameters.
-//
-// Parameters:
-//   - cfg: The log configuration containing level, format, and file settings
-//
-// Returns:
-//   - *zerolog.Logger: The configured logger instance
-//   - error: Error if logger setup fails
-func SetupLogger(cfg static.LogConfig) (*zerolog.Logger, error) {
-	level := parseLogLevel(cfg)
-	configureZerolog()
+// ErrInvalid is wrapped by every invalid setting.
+var ErrInvalid = errors.New("logging: invalid setting")
 
-	output := determineOutput(cfg)
-	finalOutput := wrapOutputIfConsole(cfg, output)
-
-	logger := createLogger(finalOutput, level)
-	log.Logger = logger
-
-	return &logger, nil
+// Settings describe the logger (log section of the configuration).
+type Settings struct {
+	// Level is debug, info, warn or error.
+	Level string
+	// Format is json or console.
+	Format string
+	// File is the log file; empty writes to the given standard output.
+	File string
+	// Rotate configures the rotation of File.
+	Rotate Rotate
 }
 
-// parseLogLevel parses the log level from configuration.
-func parseLogLevel(cfg static.LogConfig) zerolog.Level {
-	level, err := zerolog.ParseLevel(strings.ToUpper(cfg.Level))
-	if err != nil {
-		log.Warn().Str("level", cfg.Level).Msg("invalid log level, defaulting to INFO")
-		return zerolog.InfoLevel
+// Rotate configures size-based rotation of the log file.
+type Rotate struct {
+	// MaxSizeMB rotates the file when it reaches this size.
+	MaxSizeMB int
+	// MaxAgeDays removes rotated files older than this; 0 keeps them.
+	MaxAgeDays int
+	// MaxBackups keeps at most this many rotated files; 0 keeps all.
+	MaxBackups int
+	// Compression is none, gzip or zstd.
+	Compression string
+}
+
+// New returns the logger described by s, writing to stdout when s.File is empty. The
+// returned Closer closes the log file (a no-op for stdout); call it on shutdown.
+func New(s Settings, stdout io.Writer) (zerolog.Logger, io.Closer, error) {
+	level, err := zerolog.ParseLevel(strings.ToLower(s.Level))
+	if err != nil || level == zerolog.NoLevel {
+		return zerolog.Nop(), nil, fmt.Errorf("%w: level %q", ErrInvalid, s.Level)
 	}
-	return level
-}
-
-// configureZerolog configures global zerolog settings.
-func configureZerolog() {
-	zerolog.TimeFieldFormat = zerolog.TimeFormatUnix
-	zerolog.MessageFieldName = "message"
-}
-
-// determineOutput determines the output writer based on configuration.
-func determineOutput(cfg static.LogConfig) io.Writer {
-	if cfg.FilePath != "" {
-		return createTimberjackLogger(cfg)
-	}
-	return os.Stdout
-}
-
-// createTimberjackLogger creates a timberjack logger for log rotation.
-func createTimberjackLogger(cfg static.LogConfig) io.Writer {
-	return &timberjack.Logger{
-		Filename:    cfg.FilePath,
-		MaxSize:     cfg.MaxSize,     // megabytes
-		MaxAge:      cfg.MaxAge,      // days
-		MaxBackups:  cfg.MaxBackups,  // number of files
-		Compression: cfg.Compression, // compression algorithm: "none", "gzip", "zstd"
-		LocalTime:   false,           // use UTC
-	}
-}
-
-// wrapOutputIfConsole wraps the output in console writer if console format is requested.
-func wrapOutputIfConsole(cfg static.LogConfig, output io.Writer) io.Writer {
-	if strings.ToLower(cfg.Format) == "console" {
-		return zerolog.ConsoleWriter{
-			Out:        output,
-			TimeFormat: zerolog.TimeFormatUnix,
+	out := stdout
+	closer := io.Closer(nopCloser{})
+	if s.File != "" {
+		// timberjack opens the file in append mode; an existing log is never truncated.
+		file := &timberjack.Logger{
+			Filename:    s.File,
+			MaxSize:     s.Rotate.MaxSizeMB,
+			MaxAge:      s.Rotate.MaxAgeDays,
+			MaxBackups:  s.Rotate.MaxBackups,
+			Compression: s.Rotate.Compression,
 		}
+		out, closer = file, file
 	}
-	return output
+	out, err = formatWriter(s.Format, out)
+	if err != nil {
+		return zerolog.Nop(), nil, err
+	}
+	return zerolog.New(out).Level(level).With().Timestamp().Logger(), closer, nil
 }
 
-// createLogger creates and configures a zerolog logger.
-func createLogger(output io.Writer, level zerolog.Level) zerolog.Logger {
-	return zerolog.New(output).
-		Level(level).
-		With().
-		Timestamp().
-		Logger()
+// Console returns the logger used before the configuration is loaded and by the CLI
+// commands: info level, on w, in the given format (json or console).
+func Console(w io.Writer, format string) (zerolog.Logger, error) {
+	out, err := formatWriter(format, w)
+	if err != nil {
+		return zerolog.Nop(), err
+	}
+	return zerolog.New(out).Level(zerolog.InfoLevel).With().Timestamp().Logger(), nil
 }
+
+// formatWriter wraps out for the format: json writes as is, console is human-readable.
+func formatWriter(format string, out io.Writer) (io.Writer, error) {
+	switch format {
+	case "", "json":
+		return out, nil
+	case "console":
+		return zerolog.ConsoleWriter{Out: out, TimeFormat: time.RFC3339}, nil
+	default:
+		return nil, fmt.Errorf("%w: format %q", ErrInvalid, format)
+	}
+}
+
+type nopCloser struct{}
+
+func (nopCloser) Close() error { return nil }
