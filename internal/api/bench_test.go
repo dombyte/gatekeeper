@@ -22,11 +22,11 @@ func BenchmarkVerify(b *testing.B) {
 	st.LogDecisions = api.LogNone
 	st.Recorder = nopRecorder{}
 	p, _ := newPublicHandler(b, st, nil)
-	for name, h := range map[string]map[string]string{
-		"allow": fwd("192.0.2.5, 10.0.0.1", "admin.test", "/admin/users?page=2", "GET"),
-		"deny":  fwd("198.51.100.1", "Admin.Test:443", "/admin", "GET"),
+	for name, ip := range map[string]string{
+		"allow": "192.0.2.5, 10.0.0.1",
+		"deny":  "198.51.100.1",
 	} {
-		r := forwarded("/verify", "127.0.0.1:1", h)
+		r := forwarded("/verify/admin", "127.0.0.1:1", fwd(ip))
 		b.Run(name, func(b *testing.B) {
 			w := &nopWriter{h: http.Header{}}
 			b.ReportAllocs()

@@ -15,120 +15,71 @@ import (
 	"github.com/dombyte/gatekeeper/internal/geoip/geoiptest"
 )
 
-// TestDecisions sends forwarded requests over HTTP and checks every decision path,
-// including the security regressions of the request normalisation.
+// TestDecisions sends auth requests over HTTP and checks every decision path, including
+// the security regressions of the client IP and the policy selection.
 func TestDecisions(t *testing.T) {
 	e := newEnv(t)
 	e.start()
-	get := func(xff, host, uri string) fwd {
-		return fwd{xff: xff, host: host, uri: uri, method: "GET"}
-	}
+	to := func(policy, xff string) fwd { return fwd{policy: policy, xff: xff} }
 	key := map[string]string{"X-Api-Key": apiKey}
 	cases := []struct {
 		name string
 		f    fwd
 		want int
 	}{
-		{"admin from the admin list", get("192.0.2.10", "admin.test", "/admin/users"), 200},
-		{"admin path, other client", get("192.0.2.11", "admin.test", "/admin"), 403},
-		{"admin, IPv6 in a /48 of the list", get("2001:db8:a::5", "admin.test", "/admin"), 200},
-		{"admin, IPv4-mapped IPv6", get("::ffff:192.0.2.10", "admin.test", "/admin"), 200},
-		{
-			"segment boundary: /administrator is not /admin",
-			get("192.0.2.10", "admin.test", "/administrator"), 403,
-		},
-		{"other path of the host falls back to *", get("198.18.0.1", "admin.test", "/public/x"), 200},
-		{"no route", get("192.0.2.10", "admin.test", "/other"), 403},
-		{"shop, DE", get("100.64.1.1", "shop.test", "/"), 200},
-		{"shop, AT", get("100.112.0.1", "shop.test", "/"), 200},
-		{"shop, US (not DACH)", get("198.18.0.1", "shop.test", "/"), 403},
-		{"shop, no GeoIP data (not DACH)", get("192.0.2.200", "shop.test", "/"), 403},
-		{"shop, local blocklist", get("203.0.113.5", "shop.test", "/"), 403},
-		{"shop, remote (https) blocklist", get("198.51.100.66", "shop.test", "/"), 403},
-		{"shop, same /24 not listed", get("198.51.100.67", "shop.test", "/"), 200},
-		{"wildcard host, any depth", get("100.64.1.1", "a.b.shop.test", "/"), 200},
-		{"host case, port and trailing dot", get("100.64.1.1", "SHOP.Test.:443", "/"), 200},
-		{
-			"spoofed left XFF entry is ignored",
-			get("100.64.1.1, 198.18.0.1", "shop.test", "/"), 403,
-		},
-		{
-			"rightmost untrusted entry is the client",
-			get("198.18.0.1, 100.64.1.1", "shop.test", "/"), 200,
-		},
-		{
-			"trusted proxy entries are skipped",
-			get("100.64.1.1, 127.0.0.1", "shop.test", "/"), 200,
-		},
-		{"api key allows POST", fwd{
-			xff: "198.18.0.1", host: "api.test", uri: "/orders",
-			method: "POST", headers: key,
-		}, 200},
+		{"admin from the admin list", to("admin", "192.0.2.10"), 200},
+		{"admin, other client", to("admin", "192.0.2.11"), 403},
+		{"admin, IPv6 in a /48 of the list", to("admin", "2001:db8:a::5"), 200},
+		{"admin, IPv4-mapped IPv6", to("admin", "::ffff:192.0.2.10"), 200},
+		{"shop, DE", to("shop", "100.64.1.1"), 200},
+		{"shop, AT", to("shop", "100.112.0.1"), 200},
+		{"shop, US (not DACH)", to("shop", "198.18.0.1"), 403},
+		{"shop, no GeoIP data (not DACH)", to("shop", "192.0.2.200"), 403},
+		{"shop, local blocklist", to("shop", "203.0.113.5"), 403},
+		{"shop, remote (https) blocklist", to("shop", "198.51.100.66"), 403},
+		{"shop, same /24 not listed", to("shop", "198.51.100.67"), 200},
+		{"spoofed left XFF entry is ignored", to("shop", "100.64.1.1, 198.18.0.1"), 403},
+		{"rightmost untrusted entry is the client", to("shop", "198.18.0.1, 100.64.1.1"), 200},
+		{"trusted proxy entries are skipped", to("shop", "100.64.1.1, 127.0.0.1"), 200},
+		{"only trusted proxies in X-Forwarded-For", to("shop", "::1, 127.0.0.1"), 403},
+		{"missing X-Forwarded-For", to("shop", ""), 403},
+		{"unparsable client IP", to("shop", "not-an-ip"), 403},
+		{"api key", fwd{policy: "api", xff: "198.18.0.1", headers: key}, 200},
 		{"wrong api key", fwd{
-			xff: "198.18.0.1", host: "api.test", uri: "/orders",
-			method: "POST", headers: map[string]string{"X-Api-Key": apiKey + "x"},
+			policy: "api", xff: "198.18.0.1",
+			headers: map[string]string{"X-Api-Key": apiKey + "x"},
 		}, 403},
-		{"read-only GET", get("198.18.0.1", "api.test", "/orders"), 200},
-		{"method is upper-cased", fwd{
-			xff: "198.18.0.1", host: "api.test", uri: "/x",
-			method: "get",
+		{"api key as X_Api_Key", fwd{
+			policy: "api", xff: "198.18.0.1", headers: map[string]string{"X_Api_Key": apiKey},
 		}, 200},
-		{"internal denied", get("198.18.0.1", "api.test", "/internal/x"), 403},
-		{"query is not part of the path", get("198.18.0.1", "api.test", "/internal?x=/ok"), 403},
-		{"query cannot fake a path", get("198.18.0.1", "api.test", "/ok?/internal"), 200},
-		{"dot-dot is a bad request", get("198.18.0.1", "api.test", "/x/../internal"), 403},
-		{"dot-dot out of internal", get("198.18.0.1", "api.test", "/internal/../x"), 403},
-		{"encoded dot-dot", get("198.18.0.1", "api.test", "/%2e%2e/internal"), 403},
-		{
-			"dot-dot hidden by a path parameter",
-			get("198.18.0.1", "api.test", "/internal/..;x/.."), 403,
-		},
-		{"raw fragment is a bad request", get("198.18.0.1", "api.test", "/ok#/../internal"), 403},
-		{"double-encoded letter", get("198.18.0.1", "api.test", "/%2569nternal"), 403},
-		{
-			"double encoding is a bad request",
-			get("198.18.0.1", "api.test", "/a/%252e%252e/x"), 403,
-		},
-		{"path parameters removed", get("198.18.0.1", "api.test", "/internal;jsessionid=1"), 403},
-		{"interior repeated slashes collapsed", get("198.18.0.1", "api.test", "/internal//x"), 403},
-		{"leading // is a bad request", get("198.18.0.1", "api.test", "//internal"), 403},
-		// A leading // used to collapse to /public and reach the open route; now denied.
-		{"leading // network-path reference", get("198.18.0.1", "other.test", "//public"), 403},
-		{"backslash is a bad request", get("198.18.0.1", "api.test", `/x\..\internal`), 403},
-		{
-			"absolute URI is a bad request",
-			get("198.18.0.1", "api.test", "http://api.test/x"), 403,
-		},
-		{"case-sensitive paths", get("198.18.0.1", "api.test", "/INTERNAL"), 200},
-		{"geo: region + city (case-insensitive)", get("100.64.9.9", "geo.test", "/"), 200},
-		{"geo: asn deny before everything", get("100.112.0.9", "geo.test", "/u/1"), 403},
-		{"geo: path_regex", get("100.96.0.9", "geo.test", "/u/42"), 200},
-		{"geo: nothing matches", get("100.96.0.9", "geo.test", "/u/x"), 403},
-		{"allowed client (reference)", get("100.64.1.1", "shop.test", "/x/y"), 200},
-		{"segment ending in a dot", get("100.64.1.1", "shop.test", "/x./y"), 403},
-		{"segment ending in a space", get("100.64.1.1", "shop.test", "/x%20/y"), 403},
-		{"invalid UTF-8", get("100.64.1.1", "shop.test", "/x/%c0%ae%c0%ae/y"), 403},
-		{"empty host label", get("100.64.1.1", ".shop.test", "/"), 403},
-		{"client behind a trusted proxy", get("100.64.1.1, 127.0.0.1", "shop.test", "/"), 200},
-		{"only trusted proxies in X-Forwarded-For", get("::1, 127.0.0.1", "shop.test", "/"), 403},
-		{"missing X-Forwarded-For", get("", "shop.test", "/"), 403},
-		{"unparsable client IP", get("not-an-ip", "shop.test", "/"), 403},
-		{"missing host", get("100.64.1.1", "", "/"), 403},
-		{"missing URI", get("100.64.1.1", "shop.test", ""), 403},
-		{"missing method", fwd{xff: "100.64.1.1", host: "shop.test", uri: "/"}, 403},
-		{"named route without host", fwd{
-			xff: "192.0.2.10", uri: "/x", method: "GET",
-			path: "/verify/admin",
+		{"header regex", fwd{
+			policy: "api", xff: "198.18.0.1", headers: map[string]string{"X-Client": "app/7"},
 		}, 200},
-		{"named route ignores the host", fwd{
-			xff: "198.18.0.1", host: "shop.test", uri: "/",
-			method: "GET", path: "/verify/admin",
-		}, 403},
-		{"unknown named route", fwd{
-			xff: "192.0.2.10", uri: "/", method: "GET",
-			path: "/verify/nope",
-		}, 403},
-		{"/verify/ without a name", fwd{path: "/verify/"}, 404},
+		{"no api key", to("api", "198.18.0.1"), 403},
+		{"geo: region + city (case-insensitive)", to("geo", "100.64.9.9"), 200},
+		{"geo: asn deny before everything", to("geo", "100.112.0.9"), 403},
+		{"geo: nothing matches", to("geo", "100.96.0.9"), 403},
+		{"public policy", to("public", "198.18.0.1"), 200},
+		// Every policy is callable, also the building block baseline; the rules of a
+		// policy are not.
+		{"building block: passes, then default deny", to("baseline", "100.64.1.1"), 403},
+		{"building block: blocklist", to("baseline", "203.0.113.5"), 403},
+		{"a rule name is no policy", fwd{path: "/verify/baseline/blocklist", xff: "100.64.1.1"}, 404},
+		{
+			// The original request's host, URI and method play no part: nothing the
+			// client gets forwarded can move the decision to another policy.
+			"forwarded host, uri and method are ignored", fwd{
+				policy: "admin", xff: "198.18.0.1", headers: map[string]string{
+					"X-Forwarded-Host": "public.test", "X-Forwarded-Uri": "/verify/public",
+					"X-Forwarded-Method": "GET",
+				},
+			}, 403,
+		},
+		{"unknown policy", to("nope", "192.0.2.10"), 403},
+		{"policy names are case-sensitive", to("ADMIN", "192.0.2.10"), 403},
+		{"/verify without a name", fwd{path: "/verify", xff: "192.0.2.10"}, 404},
+		{"/verify/ without a name", fwd{path: "/verify/", xff: "192.0.2.10"}, 404},
+		{"policy name with a slash", fwd{path: "/verify/admin/x", xff: "192.0.2.10"}, 404},
 		{"unknown path", fwd{path: "/admin"}, 404},
 	}
 	for _, c := range cases {
@@ -137,9 +88,9 @@ func TestDecisions(t *testing.T) {
 		})
 	}
 
-	status, body := e.verifyWith(http.DefaultClient, get("198.18.0.1", "shop.test", "/"))
+	status, body := e.verifyWith(http.DefaultClient, to("shop", "198.18.0.1"))
 	assert.Equal(t, 403, status)
-	assert.Equal(t, "Forbidden\n", body, "a deny names no route or rule")
+	assert.Equal(t, "Forbidden\n", body, "a deny names no policy or rule")
 }
 
 // TestUntrustedPeer connects from 127.0.0.2, which is not a trusted proxy: even an
@@ -149,10 +100,7 @@ func TestUntrustedPeer(t *testing.T) {
 	e.start()
 	dialer := &net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP("127.0.0.2")}}
 	c := &http.Client{Transport: &http.Transport{DialContext: dialer.DialContext}}
-	status, _ := e.verifyWith(c, fwd{
-		xff: "192.0.2.10", host: "admin.test", uri: "/admin",
-		method: "GET",
-	})
+	status, _ := e.verifyWith(c, fwd{policy: "admin", xff: "192.0.2.10"})
 	assert.Equal(t, 403, status)
 	assert.Equal(t, 1.0, e.metric(`gatekeeper_requests_total{decision="deny",`+
 		`endpoint="verify",ip_version="4",reason="untrusted_peer"}`))
@@ -163,10 +111,9 @@ func TestAdmin(t *testing.T) {
 	e := newEnv(t)
 	p := e.start()
 	e.verify(fwd{
-		xff: "198.18.0.1", host: "shop.test", uri: "/", method: "GET",
-		headers: map[string]string{"X-Api-Key": apiKey},
+		policy: "shop", xff: "198.18.0.1", headers: map[string]string{"X-Api-Key": apiKey},
 	})
-	e.verify(fwd{xff: "100.64.1.1", host: "shop.test", uri: "/", method: "GET"})
+	e.verify(fwd{policy: "shop", xff: "100.64.1.1"})
 
 	for _, path := range []string{"/metrics", "/debug/state"} {
 		status, _ := e.adminDo(http.MethodGet, path, "", false)
@@ -174,16 +121,16 @@ func TestAdmin(t *testing.T) {
 	}
 	status, _ := e.adminDo(http.MethodGet, "/health", "", false)
 	assert.Equal(t, 200, status, "/health needs no token")
-	status, _ = e.adminDo(http.MethodGet, "/verify", "", true)
+	status, _ = e.adminDo(http.MethodGet, "/verify/shop", "", true)
 	assert.Equal(t, 404, status, "no /verify on the admin listener")
 
 	status, body := e.adminDo(http.MethodPost, "/check",
-		`{"ip":"100.64.1.1","host":"geo.test","path":"/"}`, true)
+		`{"policy":"geo","ip":"100.64.1.1"}`, true)
 	require.Equal(t, 200, status, body)
 	var check struct {
 		Allowed     bool
 		Reason      string
-		Route, Rule string
+		Policy, Rule string
 		Geo         struct {
 			Country, Region, City string
 			ASN                   uint32
@@ -191,13 +138,14 @@ func TestAdmin(t *testing.T) {
 	}
 	decode(t, body, &check)
 	assert.True(t, check.Allowed)
-	assert.Equal(t, "geo", check.Route)
+	assert.Equal(t, "geo", check.Policy)
 	assert.Equal(t, "munich", check.Rule)
 	assert.Equal(t, "DE", check.Geo.Country)
 	assert.Equal(t, "DE-BY", check.Geo.Region)
 	assert.Equal(t, uint32(3320), check.Geo.ASN)
-	status, _ = e.adminDo(http.MethodPost, "/check", `{"ip":"1.2.3.4","bogus":1}`, true)
-	assert.Equal(t, 400, status, "unknown fields are refused")
+	status, _ = e.adminDo(http.MethodPost, "/check",
+		`{"policy":"geo","ip":"1.2.3.4","path":"/"}`, true)
+	assert.Equal(t, 400, status, "unknown fields (also the removed path) are refused")
 
 	status, body = e.adminDo(http.MethodGet, "/debug/state", "", true)
 	require.Equal(t, 200, status)
@@ -205,7 +153,7 @@ func TestAdmin(t *testing.T) {
 		assert.NotContains(t, body, secret, "/debug/state leaks a secret")
 	}
 	var state struct {
-		Routes []struct{ Name string }
+		Policies []struct{ Name string }
 		Lists  []struct {
 			Name     string
 			Entries4 int `json:"entries_ipv4"`
@@ -213,19 +161,19 @@ func TestAdmin(t *testing.T) {
 		GeoIP []struct{ Kind string }
 	}
 	decode(t, body, &state)
-	assert.Len(t, state.Routes, 5)
+	assert.Len(t, state.Policies, 6)
 	assert.Len(t, state.GeoIP, 3)
 
 	assert.Equal(t, 1.0, e.metric(`gatekeeper_requests_total{decision="deny",`+
 		`endpoint="verify",ip_version="4",reason="rule"}`))
 	assert.Equal(t, 1.0, e.metric(`gatekeeper_rule_matches_total{action="deny",`+
-		`route="shop",rule="baseline/dach"}`))
+		`policy="shop",rule="baseline/dach"}`))
 	assert.Equal(t, 1.0, e.metric(`gatekeeper_requests_by_country_total{country="US",`+
 		`decision="deny"}`))
 	assert.Equal(t, 1.0, e.metric(`gatekeeper_list_entries{family="ipv4",list="admins"}`))
 	assert.Equal(t, 2.0, e.metric(`gatekeeper_list_entries{family="ipv4",list="blocklist"}`))
 	assert.Equal(t, 1.0, e.metric("gatekeeper_last_reload_successful"))
-	assert.Equal(t, 5.0, e.metric("gatekeeper_routes"))
+	assert.Equal(t, 6.0, e.metric("gatekeeper_policies"))
 
 	_, err := p.stop()
 	require.NoError(t, err)
@@ -242,31 +190,28 @@ func TestAdmin(t *testing.T) {
 func TestHotReload(t *testing.T) {
 	e := newEnv(t)
 	e.start()
-	de := fwd{xff: "100.64.1.1", host: "shop.test", uri: "/", method: "GET"}
-	us := fwd{xff: "198.18.0.1", host: "shop.test", uri: "/", method: "GET"}
-	admin := fwd{xff: "192.0.2.11", host: "admin.test", uri: "/admin", method: "GET"}
+	de := fwd{policy: "shop", xff: "100.64.1.1"}
+	us := fwd{policy: "shop", xff: "198.18.0.1"}
+	admin := fwd{policy: "admin", xff: "192.0.2.11"}
 	require.Equal(t, 200, e.verify(de))
 	// Steps run in order on one process; the helpers report on t, so no subtests.
 	step := func(name string, f func()) { t.Log("step:", name); f() }
 
-	step("routes file", func() {
-		e.write("policies/routes.yaml", e.routes("      - {deny: {cidr: [100.64.1.1/32]}}\n"))
+	step("policies file", func() {
+		e.write("policies/policies.yaml", e.policies("    - {deny: {cidr: [100.64.1.1/32]}}\n"))
 		e.eventually(de, 403, "the new rule is applied")
 	})
 	step("invalid edit keeps the running state", func() {
 		failures := e.metric(`gatekeeper_reloads_total{result="failure",trigger="config"}`)
-		e.write("policies/routes.yaml", "routes: [{name: x, hots: y}]\n")
+		e.write("policies/policies.yaml", "policies: {x: [{allw: always}]}\n")
 		require.Eventually(t, func() bool {
 			return e.metric(`gatekeeper_reloads_total{result="failure",trigger="config"}`) >
 				failures
 		}, waitFor, tick)
 		assert.Equal(t, 0.0, e.metric("gatekeeper_last_reload_successful"))
 		assert.Equal(t, 403, e.verify(de), "the last good state still decides")
-		assert.Equal(t, 200, e.verify(fwd{
-			xff: "192.0.2.10", host: "admin.test",
-			uri: "/admin", method: "GET",
-		}))
-		e.write("policies/routes.yaml", e.routes(""))
+		assert.Equal(t, 200, e.verify(fwd{policy: "admin", xff: "192.0.2.10"}))
+		e.write("policies/policies.yaml", e.policies(""))
 		e.eventually(de, 200, "the fixed file is applied")
 		assert.Equal(t, 1.0, e.metric("gatekeeper_last_reload_successful"))
 	})
@@ -306,7 +251,7 @@ func TestHotReload(t *testing.T) {
 		assert.Equal(t, 200, e.verify(us), "still serving")
 	})
 	step("remote list via POST /reload", func() {
-		probe := fwd{xff: "198.51.100.77", host: "shop.test", uri: "/", method: "GET"}
+		probe := fwd{policy: "shop", xff: "198.51.100.77"}
 		require.Equal(t, 200, e.verify(probe))
 		e.remote.set("198.51.100.66\n198.51.100.77\n")
 		status, body := e.adminDo(http.MethodPost, "/reload", "", true)
@@ -320,7 +265,7 @@ func TestHotReload(t *testing.T) {
 func TestRemoteListCache(t *testing.T) {
 	e := newEnv(t)
 	p := e.start()
-	blocked := fwd{xff: "198.51.100.66", host: "shop.test", uri: "/", method: "GET"}
+	blocked := fwd{policy: "shop", xff: "198.51.100.66"}
 	require.Equal(t, 403, e.verify(blocked))
 	_, err := p.stop()
 	require.NoError(t, err)
@@ -344,10 +289,13 @@ func TestRemoteListCache(t *testing.T) {
 func TestStartupFailures(t *testing.T) {
 	cases := map[string]func(e *env){
 		"unknown key": func(e *env) {
-			e.write("policies/routes.yaml", "routes: [{name: x, host: a, rules: [{allow: "+
-				"{lisst: admins}}]}]\n")
+			e.write("policies/policies.yaml", "policies: {x: [{allow: {lisst: admins}}]}\n")
 		},
 		"broken list": func(e *env) { e.write("lists/admins.txt", "nope\n") },
+		"removed routes": func(e *env) {
+			e.write("policies/policies.yaml", "routes: [{name: x, host: a.test, rules: "+
+				"[{allow: always}]}]\n")
+		},
 		"missing GeoIP file": func(e *env) {
 			require.NoError(t, os.Remove(e.path("geo/GeoLite2-ASN.mmdb")))
 		},
@@ -357,6 +305,7 @@ func TestStartupFailures(t *testing.T) {
 	}
 	want := map[string]string{
 		"unknown key": "lisst", "broken list": "line 1", "missing GeoIP file": "ASN",
+		"removed routes": "routes: unknown key",
 		"unset variable": "E2E_API_KEY",
 	}
 	for name, breakIt := range cases {
@@ -385,7 +334,7 @@ func TestShutdown(t *testing.T) {
 	conn, err := net.Dial("tcp", e.public)
 	require.NoError(t, err)
 	defer conn.Close()
-	_, err = conn.Write([]byte("GET /verify HTTP/1.1\r\nHost: x\r\n")) // headers never end
+	_, err = conn.Write([]byte("GET /verify/shop HTTP/1.1\r\nHost: x\r\n")) // headers never end
 	require.NoError(t, err)
 	took, err := p.stop()
 	assert.NoError(t, err, "exit code 0")
@@ -401,19 +350,22 @@ func TestCLI(t *testing.T) {
 	code, out := e.run("validate")
 	assert.Equal(t, 0, code, out)
 	for _, s := range []string{
-		"admin.test", "*.shop.test", "baseline/blocklist",
-		"drop.txt (not checked)",
+		"POLICY", "admin", "shop", "baseline/blocklist", "drop.txt (not checked)",
 	} {
 		assert.Contains(t, out, s)
 	}
 	assert.NotContains(t, out, "query-secret", "validate prints URLs without their query")
-	code, out = e.run("check", "--ip", "100.64.1.1", "--host", "shop.test")
+	code, out = e.run("check", "--policy", "shop", "--ip", "100.64.1.1")
 	assert.Equal(t, 0, code, out)
-	code, out = e.run("check", "--ip", "198.18.0.1", "--host", "shop.test")
+	code, out = e.run("check", "--policy", "shop", "--ip", "198.18.0.1")
 	assert.Equal(t, 2, code, out)
-	code, out = e.run("check", "--ip", "198.18.0.1", "--host", "api.test", "--method",
-		"POST", "--header", "X-Api-Key="+apiKey)
+	code, out = e.run("check", "--policy", "api", "--ip", "198.18.0.1",
+		"--header", "X-Api-Key="+apiKey)
 	assert.Equal(t, 0, code, out)
+	code, out = e.run("check", "--ip", "198.18.0.1")
+	assert.Equal(t, 1, code, "--policy is required: "+out)
+	code, out = e.run("check", "--policy", "shop", "--ip", "100.64.1.1", "--host", "x")
+	assert.Equal(t, 1, code, "--host is gone: "+out)
 	code, _ = e.run("healthcheck")
 	assert.Equal(t, 1, code, "nothing is running")
 	e.start()

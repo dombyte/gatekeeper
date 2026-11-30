@@ -63,8 +63,8 @@ func summary(b *strings.Builder, res *Results, proxy *ProxyResults, gobench []go
 	if hp := hotRange(gobench); hp != "" {
 		p("| One policy decision (`Snapshot.Evaluate`) | %s, no allocation |\n", hp)
 	}
-	p("| Memory with %d routes and a %s-entry list | %s resident (%s heap) after startup |\n",
-		res.Meta.Routes, fmtCount(float64(res.Meta.ListEntries)), mib(res.Idle.RSSBytes),
+	p("| Memory with %d policies and a %s-entry list | %s resident (%s heap) after startup |\n",
+		res.Meta.Policies, fmtCount(float64(res.Meta.ListEntries)), mib(res.Idle.RSSBytes),
 		mib(res.Idle.HeapBytes))
 	if res.Meta.StartupS > 0 {
 		p("| Startup until `/health` answers | %.2f s (including parsing the list) |\n",
@@ -163,14 +163,13 @@ func setup(b *strings.Builder, res *Results) {
 			"so they do not compete |\n", m.ServerCPUs, m.LoadCPUs)
 	}
 	p("| gatekeeper | %s, built with %s |\n", m.Gatekeeper, m.GoVersion)
-	p("| Policy | %d routes (half exact hosts, half wildcards, 3 paths each), 7 rules per "+
-		"route after flattening: list, blocklist, country, path, header, path_regex, "+
-		"region + city + asn |\n", m.Routes)
+	p("| Policy | %d policies, 6 rules each after inserting `use`: list, blocklist, "+
+		"country, header equals, header regex, region + city + asn |\n", m.Policies)
 	p("| Data | blocklist of %s random IPv4 addresses; GeoIP Country, City and ASN "+
 		"databases (small synthetic MaxMind DB files) |\n", fmtCount(float64(m.ListEntries)))
-	p("| Requests | `GET /verify` with `X-Forwarded-For/Host/Uri/Method` and the further " +
+	p("| Requests | `GET /verify/<policy>` with `X-Forwarded-For` and the further " +
 		"headers Traefik copies from a browser request (User-Agent, Accept, Cookie, …, " +
-		"15 headers, about 650 bytes); 64 variants per scenario spread over all routes |\n")
+		"15 headers, about 650 bytes); 64 variants per scenario spread over all policies |\n")
 	p("| Load generator | [`test/bench`](../../test/bench): HTTP/1.1 keep-alive, one " +
 		"request in flight per connection, requests encoded once, minimal response " +
 		"parser; latency is the time to the last byte of the answer |\n")
@@ -190,7 +189,7 @@ func goBenchSection(b *strings.Builder, gobench []goBench) {
 	p := func(format string, a ...any) { fmt.Fprintf(b, format, a...) }
 	p("## 1. Micro-benchmarks\n\n")
 	p("`go test -bench . -benchmem -count N ./internal/...` on the server CPUs. The policy " +
-		"benchmarks use 100 routes and a 1 M-entry list; `api: Verify` is the whole " +
+		"benchmarks use 100 policies and a 1 M-entry list; `api: Verify` is the whole " +
 		"`/verify` handler without the network.\n\n")
 	p("![Micro-benchmarks](gobench.svg)\n\n")
 	p("| Package | Benchmark | ns/op (mean) | min – max | B/op | allocs/op | runs |\n")

@@ -15,9 +15,8 @@ import (
 
 // Endpoints as recorded in metrics and logs.
 const (
-	EndpointVerify      = "verify"
-	EndpointVerifyRoute = "verify_route"
-	EndpointCheck       = "check"
+	EndpointVerify = "verify"
+	EndpointCheck  = "check"
 )
 
 // IPMode says how client addresses appear in logs.
@@ -45,24 +44,17 @@ const (
 type State struct {
 	// Policy decides requests.
 	Policy *policy.Snapshot
-	// TrustedProxies may call /verify and set the forwarded headers.
+	// TrustedProxies may call /verify and name the client in the client IP header.
 	TrustedProxies *bart.Lite
-	// Request names the forwarded headers (canonical form).
-	Request RequestSettings
+	// ClientIPHeader names the header with the client address (canonical form).
+	ClientIPHeader string
 	// AllowStatus and DenyStatus are the response status codes.
 	AllowStatus, DenyStatus int
 	// LogIP and LogDecisions configure the decision log.
 	LogIP        IPMode
 	LogDecisions DecisionLog
-	// Recorder records metrics for this state's routes and rules.
+	// Recorder records metrics for this state's policies and rules.
 	Recorder Recorder
-}
-
-// RequestSettings name the headers that carry the original request.
-type RequestSettings struct {
-	ClientIPHeader, HostHeader, URIHeader, MethodHeader string
-	// LowercasePaths lowercases paths before matching.
-	LowercasePaths bool
 }
 
 // StateSource returns the current state.

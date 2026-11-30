@@ -7,7 +7,6 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/gaissmai/bart"
 
@@ -19,27 +18,39 @@ import (
 // is loaded, so these only appear for inputs that do not fit it (a missing list table).
 var ErrCompile = errors.New("policy: compile")
 
-// Compile builds a snapshot from the routes and policies of cfg, the list tables by name
-// and the GeoIP data. Warnings are problems that do not stop the snapshot (a city name
-// the database does not know).
+// Compile builds a snapshot from the policies of cfg, the list tables by name and the
+// GeoIP data: every policy is callable by its name, with the rules of the policies it
+// uses inserted. Warnings are problems that do not stop the snapshot (a city name the
+// database does not know), each reported once.
 func Compile(cfg *config.Config, lists map[string]*bart.Lite, geo GeoLookup,
 ) (*Snapshot, []string, error) {
 	c := &compiler{
 		lists: lists, geo: geo, policies: map[string]config.Policy{},
-		snap: &Snapshot{
-			byName: map[string]*Route{}, geo: geo,
-			index: routeIndex{exact: map[string]*bucket{}, wildcard: map[string]*bucket{}},
-		},
+		snap: &Snapshot{byName: map[string]*Policy{}, geo: geo},
 	}
 	for _, p := range cfg.Policies {
 		c.policies[p.Name] = p
 	}
-	for i := range cfg.Routes {
-		if err := c.route(i, &cfg.Routes[i]); err != nil {
+	for i := range cfg.Policies {
+		if err := c.policy(i, &cfg.Policies[i]); err != nil {
 			return nil, nil, err
 		}
 	}
-	return c.snap, c.warnings, nil
+	return c.snap, uniqueWarnings(c.warnings), nil
+}
+
+// uniqueWarnings drops repeated warnings: a policy used by many others is compiled once
+// per use.
+func uniqueWarnings(warnings []string) []string {
+	seen := map[string]bool{}
+	out := warnings[:0]
+	for _, w := range warnings {
+		if !seen[w] {
+			seen[w] = true
+			out = append(out, w)
+		}
+	}
+	return out
 }
 
 // compiler holds the state of one Compile.
@@ -51,28 +62,23 @@ type compiler struct {
 	warnings []string
 }
 
-// route compiles one route and registers it in the index.
-func (c *compiler) route(i int, cr *config.Route) error {
-	rt := &Route{Name: cr.Name, Index: i, Hosts: cr.Host, Paths: cr.Path}
-	if err := c.rules(rt, cr.Rules, "", nil); err != nil {
-		return fmt.Errorf("%w: route %q: %w", ErrCompile, cr.Name, err)
+// policy compiles one callable policy and registers it by name.
+func (c *compiler) policy(i int, cp *config.Policy) error {
+	p := &Policy{Name: cp.Name, Index: i}
+	if err := c.rules(p, cp.Rules, "", []string{cp.Name}); err != nil {
+		return fmt.Errorf("%w: policy %q: %w", ErrCompile, cp.Name, err)
 	}
-	c.snap.routes = append(c.snap.routes, rt)
-	c.snap.byName[rt.Name] = rt
-	for _, h := range cr.Host {
-		for _, p := range cr.Path {
-			c.snap.index.add(h, p, rt)
-		}
-	}
+	c.snap.policies = append(c.snap.policies, p)
+	c.snap.byName[p.Name] = p
 	return nil
 }
 
-// rules appends the flattened rules to rt; prefix names the policy they come from and
-// stack holds the policies being expanded (cycle guard).
-func (c *compiler) rules(rt *Route, rules []config.Rule, prefix string, stack []string) error {
+// rules appends the flattened rules to p; prefix names the used policy they come from
+// ("" for p's own rules) and stack holds the policies being expanded (cycle guard).
+func (c *compiler) rules(p *Policy, rules []config.Rule, prefix string, stack []string) error {
 	for pos, r := range rules {
 		if r.Use != "" {
-			if err := c.use(rt, r.Use, stack); err != nil {
+			if err := c.use(p, r.Use, stack); err != nil {
 				return err
 			}
 			continue
@@ -81,18 +87,18 @@ func (c *compiler) rules(rt *Route, rules []config.Rule, prefix string, stack []
 		if err != nil {
 			return err
 		}
-		rt.Rules = append(rt.Rules, rule)
+		p.Rules = append(p.Rules, rule)
 	}
 	return nil
 }
 
-// use expands the rules of a policy at the current position.
-func (c *compiler) use(rt *Route, name string, stack []string) error {
-	p, ok := c.policies[name]
+// use expands the rules of the used policy name into p at the current position.
+func (c *compiler) use(p *Policy, name string, stack []string) error {
+	used, ok := c.policies[name]
 	if !ok || slices.Contains(stack, name) {
 		return fmt.Errorf("policy %q unknown or used in a cycle", name)
 	}
-	return c.rules(rt, p.Rules, name, append(stack, name))
+	return c.rules(p, used.Rules, name, append(stack, name))
 }
 
 // ruleName returns the display name of a rule.
@@ -143,7 +149,7 @@ func (c *compiler) condition(cond *config.Condition) (*node, error) {
 func (c *compiler) parts(cond *config.Condition) ([]*node, error) {
 	var parts []*node
 	steps := []func(*config.Condition) ([]*node, error){
-		c.requestParts, c.headerParts, c.ipParts, c.geoParts, c.logicParts,
+		c.headerParts, c.ipParts, c.geoParts, c.logicParts,
 	}
 	for _, step := range steps {
 		p, err := step(cond)
@@ -153,40 +159,6 @@ func (c *compiler) parts(cond *config.Condition) ([]*node, error) {
 		parts = append(parts, p...)
 	}
 	return parts, nil
-}
-
-// requestParts compiles method and the path matchers.
-func (c *compiler) requestParts(cond *config.Condition) ([]*node, error) {
-	var out []*node
-	if cond.Method != nil {
-		out = append(out, &node{kind: kindMethod, strs: cond.Method})
-	}
-	if cond.PathExact != nil {
-		out = append(out, &node{kind: kindPathExact, strs: cond.PathExact})
-	}
-	if cond.Path != nil {
-		out = append(out, &node{kind: kindPath, strs: trimSlashes(cond.Path)})
-	}
-	if cond.PathRegex != nil {
-		res, err := compileRegexes(cond.PathRegex)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, &node{kind: kindPathRegex, regexes: res})
-	}
-	return out, nil
-}
-
-// trimSlashes removes trailing slashes from path prefixes ("/" stays).
-func trimSlashes(paths []string) []string {
-	out := make([]string, len(paths))
-	for i, p := range paths {
-		if p != "/" {
-			p = strings.TrimRight(p, "/")
-		}
-		out[i] = p
-	}
-	return out
 }
 
 // headerParts compiles one node per header.

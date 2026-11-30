@@ -47,7 +47,7 @@ func TestLoad_ExampleConfig(t *testing.T) {
 	assert.Len(t, cfg.Files, 3)
 	assert.Len(t, cfg.SourceDirs, 1)
 	assert.Equal(t, []string{"admins", "api-clients", "blocklist", "office"}, listNames(cfg))
-	assert.Len(t, cfg.Routes, 5)
+	assert.Len(t, cfg.Policies, 9)
 	bl := cfg.Lists[2]
 	assert.True(t, filepath.IsAbs(bl.Sources[0].File))
 	assert.Equal(t, ByteSize(16<<20), bl.Sources[1].MaxSize)
@@ -66,9 +66,8 @@ func listNames(cfg *Config) []string {
 func TestLoad_Defaults(t *testing.T) {
 	t.Parallel()
 	cfg, err := load(t, map[string]string{"config.yaml": minimal + `
-routes:
-  - name: all
-    rules: [{allow: always}]
+policies:
+  all: [{allow: always}]
 `}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, ":8080", cfg.Server.Listen)
@@ -82,10 +81,7 @@ routes:
 		netip.MustParsePrefix("10.0.0.1/32"), netip.MustParsePrefix("fd00::/8"),
 		netip.MustParsePrefix("192.168.1.0/24"),
 	}, cfg.TrustedProxies)
-	r := cfg.Routes[0]
-	assert.Equal(t, StringList{"*"}, r.Host)
-	assert.Equal(t, StringList{"/"}, r.Path)
-	assert.True(t, r.Rules[0].Allow.Always)
+	assert.True(t, cfg.Policies[0].Rules[0].Allow.Always)
 }
 
 func TestLoad_SourcesMergeAndNormalise(t *testing.T) {
@@ -95,13 +91,10 @@ func TestLoad_SourcesMergeAndNormalise(t *testing.T) {
 		"policies/a.yaml": `
 lists:
   admins: [{file: ../lists/admins.txt}]
-routes:
-  - name: admin
-    host: [Admin.Example.COM., "*.Example.com"]
-    path: [/admin/, /]
-    rules:
-      - name: admins
-        allow: {list: admins, header: {X-Key: {equals: secret}}}
+policies:
+  admin:
+    - name: admins
+      allow: {list: admins, header: {X-Key: {equals: secret}}}
 `,
 		"policies/b.yml": `
 policies:
@@ -119,39 +112,33 @@ policies:
 		"policies/a.yaml": `
 lists:
   admins: [{file: ../lists/admins.txt}]
-routes:
-  - name: admin
-    host: [Admin.Example.COM., "*.Example.com"]
-    path: [/admin/, /]
-    rules: [{allow: {list: admins}}, {use: base}]
+policies:
+  admin: [{allow: {list: admins}}, {use: base}]
 `,
 		"policies/b.yml": "policies:\n  base: [{deny: {country: [RU]}}]\n",
 	}, nil)
 	require.NoError(t, err)
 	assert.Len(t, cfg.Files, 3)
-	r := cfg.Routes[0]
-	assert.Equal(t, StringList{"admin.example.com", "*.example.com"}, r.Host)
-	assert.Equal(t, StringList{"/admin", "/"}, r.Path)
 	assert.Equal(t, filepath.Join(filepath.Dir(cfg.Files[0]), "lists", "admins.txt"),
 		cfg.Lists[0].Sources[0].File)
-	assert.Equal(t, "base", cfg.Policies[0].Name)
+	assert.Equal(t, []string{"admin", "base"},
+		[]string{cfg.Policies[0].Name, cfg.Policies[1].Name}, "sorted by name")
 }
 
 func TestLoad_Errors(t *testing.T) {
 	t.Parallel()
-	route := "\nroutes:\n  - name: r\n    rules: [{allow: always}]\n"
+	route := "\npolicies:\n  r: [{allow: always}]\n"
 	tests := map[string]struct {
 		files map[string]string
 		want  []string
 	}{
 		"unknown key with path": {
 			files: map[string]string{"config.yaml": minimal + `
-routes:
-  - name: r
-    rules:
-      - allow: {lisst: x}
+policies:
+  r:
+    - allow: {lisst: x}
 `},
-			want: []string{"routes[0].rules[0].allow.lisst: unknown key (line 7)"},
+			want: []string{"policies.r[0].allow.lisst: unknown key (line 6)"},
 		},
 		"unknown top-level key": {
 			files: map[string]string{"config.yaml": minimal + "precedence: deny\n" + route},
@@ -191,7 +178,7 @@ routes:
 				"config.yaml": minimal + "sources: [{path: more.yaml}]" + route,
 				"more.yaml":   route,
 			},
-			want: []string{`more.yaml: routes[0]: route "r" is already defined in`},
+			want: []string{`more.yaml: policies.r: policy "r" is already defined in`},
 		},
 		"missing source": {
 			files: map[string]string{"config.yaml": minimal + "sources: [{path: nope/}]" + route},
@@ -225,8 +212,7 @@ func TestLoad_RuleErrors(t *testing.T) {
 		"empty any":         {`[{allow: {any: []}}]`, "any: must not be empty"},
 		"bad cidr":          {`[{allow: {cidr: [10.0.0.0/33]}}]`, "no IP address or CIDR"},
 		"cidr host bits":    {`[{allow: {cidr: [10.1.2.3/8]}}]`, "host bits must be zero"},
-		"trimmed segment":   {`[{allow: {path: [/admin.]}}]`, "no segment ending in ."},
-		"host header":       {`[{deny: {header: {host: present}}}]`, "matched by the route's host"},
+		"host header":       {`[{deny: {header: {host: present}}}]`, "auth request's host"},
 		"upgrade header":    {`[{deny: {header: {Upgrade: present}}}]`, "removed before the auth request"},
 		"connection header": {`[{deny: {header: {Proxy_Connection: present}}}]`, "hop-by-hop header"},
 		"lowercase country": {`[{allow: {country: [de]}}]`, "no ISO 3166-1"},
@@ -235,15 +221,15 @@ func TestLoad_RuleErrors(t *testing.T) {
 		"asn zero":          {`[{allow: {asn: [0]}}]`, "0 is no AS number"},
 		"bad asn":           {`[{allow: {asn: [ASx]}}]`, "no AS number"},
 		"city needs db":     {`[{allow: {city: [Munich]}}]`, "need geoip.city"},
-		"lowercase method":  {`[{allow: {method: [get]}}]`, "no HTTP method"},
-		"relative path":     {`[{allow: {path: [admin]}}]`, "no path"},
-		"exact trailing /":  {`[{allow: {path_exact: /a/}}]`, "not a normalised path"},
-		"dot segment":       {`[{allow: {path: /a/../b}}]`, "not a normalised path"},
-		"path parameter":    {`[{allow: {path: "/a;b"}}]`, "contain no ?"},
 		"empty header map":  {`[{allow: {header: {}}}]`, "header: must not be empty"},
 		"empty header and":  {`[{allow: {cidr: 10.0.0.0/8, header: {}}}]`, "must not be empty"},
-		"bad regex":         {`[{allow: {path_regex: ["("]}}]`, "no valid regular expression"},
-		"empty equals":      {`[{allow: {header: {X-A: {equals: [""]}}}}]`, "equals: \"\": empty"},
+		"bad regex":         {`[{allow: {header: {X-A: {regex: "("}}}}]`, "no valid regular expression"},
+		// Matchers on the request URL are gone: the proxy selects the policy by name.
+		"removed method": {`[{allow: {method: [GET]}}]`, "allow.method: unknown key"},
+		"removed path":   {`[{allow: {path: [/a]}}]`, "allow.path: unknown key"},
+		"removed exact":  {`[{allow: {path_exact: [/a]}}]`, "allow.path_exact: unknown key"},
+		"removed regex":  {`[{allow: {path_regex: [a]}}]`, "allow.path_regex: unknown key"},
+		"empty equals":   {`[{allow: {header: {X-A: {equals: [""]}}}}]`, "equals: \"\": empty"},
 		"two header matches": {
 			`[{allow: {header: {X-A: {equals: a, prefix: b}}}}]`, "exactly one of present",
 		},
@@ -255,7 +241,7 @@ func TestLoad_RuleErrors(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			_, err := load(t, map[string]string{"config.yaml": minimal +
-				"lists: {admins: [{file: a.txt}]}\nroutes:\n  - name: r\n    rules: " +
+				"lists: {admins: [{file: a.txt}]}\npolicies:\n  r: " +
 				tt.rules + "\n"}, nil)
 			require.Error(t, err)
 			assert.ErrorContains(t, err, tt.want)
@@ -265,14 +251,14 @@ func TestLoad_RuleErrors(t *testing.T) {
 
 func TestLoad_NullValueRejected(t *testing.T) {
 	t.Parallel()
-	// A key written with no value leaves a matcher or a route field unset, which would
+	// A key written with no value leaves a matcher or a field unset, which would
 	// silently widen a rule. Each of these must be an error naming the field.
 	tests := map[string]string{
-		"null list matcher":   "lists: {a: [{file: a.txt}]}\nroutes:\n  - name: r\n    rules: [{allow: {path: [/admin], list:}}]\n",
-		"null action":         "routes:\n  - name: r\n    rules: [{allow:}]\n",
-		"null host":           "routes:\n  - name: r\n    host:\n    rules: [{allow: always}]\n",
-		"null not combinator": "routes:\n  - name: r\n    rules: [{allow: {method: [GET], not:}}]\n",
-		"tilde country":       "routes:\n  - name: r\n    rules: [{allow: {path: [/a], country: ~}}]\n",
+		"null list matcher":   "lists: {a: [{file: a.txt}]}\npolicies:\n  r: [{allow: {cidr: [10.0.0.0/8], list:}}]\n",
+		"null action":         "policies:\n  r: [{allow:}]\n",
+		"null rule name":      "policies:\n  r: [{name:, allow: always}]\n",
+		"null not combinator": "policies:\n  r: [{allow: {cidr: [10.0.0.0/8], not:}}]\n",
+		"tilde country":       "policies:\n  r: [{allow: {cidr: [10.0.0.0/8], country: ~}}]\n",
 	}
 	for name, body := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -285,7 +271,7 @@ func TestLoad_NullValueRejected(t *testing.T) {
 	// A quoted empty string stays a value (it is not null): it reaches validation, which
 	// rejects an empty matcher value with its own message, not "has no value".
 	_, err := load(t, map[string]string{"config.yaml": minimal +
-		`routes: [{name: r, rules: [{allow: {cidr: [""]}}]}]` + "\n"}, nil)
+		`policies: {r: [{allow: {cidr: [""]}}]}` + "\n"}, nil)
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "has no value")
 }
@@ -296,14 +282,14 @@ func TestLoad_ExpandedNullStaysString(t *testing.T) {
 	// an admin token of "null" is a 4-character token, not an empty one.
 	cfg, err := load(t, map[string]string{"config.yaml": minimal +
 		"admin:\n  listen: \"127.0.0.1:9090\"\n  token: ${TOK}\n" +
-		"routes: [{name: r, rules: [{allow: always}]}]\n"},
+		"policies: {r: [{allow: always}]}\n"},
 		map[string]string{"TOK": "null"})
 	require.NoError(t, err)
 	assert.Equal(t, "null", cfg.Admin.Token)
 
 	// A plain matcher value from a null-token variable is a validation error, not dropped.
 	_, err = load(t, map[string]string{"config.yaml": minimal +
-		"routes:\n  - name: r\n    rules:\n      - allow:\n          path: [/a]\n          cidr: ${NET}\n"},
+		"policies:\n  r:\n    - allow:\n        header: {X-A: present}\n        cidr: ${NET}\n"},
 		map[string]string{"NET": "~"})
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "cidr")
@@ -315,26 +301,21 @@ func TestLoad_RouteAndListErrors(t *testing.T) {
 		body string
 		want string
 	}{
-		"duplicate host and path": {
-			`routes:
-  - {name: a, host: x.de, path: /a/, rules: [{allow: always}]}
-  - {name: b, host: X.de, path: /a, rules: [{allow: always}]}`,
-			`host "x.de" and path "/a" are also used by route "a"`,
+		"no rules":      {`policies: {a: []}`, "policies.a: needs at least one rule"},
+		"policy name":   {`policies: {"": [{allow: always}]}`, "must be lowercase"},
+		"upper name":    {`policies: {Admin: [{allow: always}]}`, "must be lowercase"},
+		"slash in name": {`policies: {"a/b": [{allow: always}]}`, "must be lowercase"},
+		// Routes are gone: the proxy names a policy, so an old configuration fails.
+		"removed routes": {`routes: [{name: a, rules: [{allow: always}]}]`, "routes: unknown key"},
+		// Keys of the removed host and path selection fail loudly instead of being ignored.
+		"removed uri header": {
+			"request: {uri_header: X-Forwarded-Uri}", "request.uri_header: unknown key",
 		},
-		"bad host": {`routes: [{name: a, host: "a*.de", rules: [{allow: always}]}]`, "no host name"},
-		"no rules": {`routes: [{name: a}]`, "needs at least one rule"},
-		"bad path": {`routes: [{name: a, path: "/a?b", rules: [{allow: always}]}]`, "must start with /"},
-		"dot path": {`routes: [{name: a, path: /a/./b, rules: [{allow: always}]}]`, "normalised"},
-		"upper path": {
-			"request: {lowercase_paths: true}\nroutes: [{name: a, path: /Admin, rules: " +
-				"[{deny: {path: /X}}]}]",
-			"must be lowercase",
-		},
-		"route name":  {`routes: [{name: "", rules: [{allow: always}]}]`, "must be lowercase"},
-		"no sources":  {`lists: {a: []}`, "needs at least one source"},
-		"both":        {`lists: {a: [{file: x, url: "https://x"}]}`, "exactly one of file and url"},
-		"http url":    {`lists: {a: [{url: "http://x/l"}]}`, "must be an https:// URL"},
-		"low refresh": {`lists: {a: [{url: "https://x/l", refresh: 10s}]}`, "at least 1m0s"},
+		"removed lowercase": {"request: {lowercase_paths: true}", "lowercase_paths: unknown key"},
+		"no sources":        {`lists: {a: []}`, "needs at least one source"},
+		"both":              {`lists: {a: [{file: x, url: "https://x"}]}`, "exactly one of file and url"},
+		"http url":          {`lists: {a: [{url: "http://x/l"}]}`, "must be an https:// URL"},
+		"low refresh":       {`lists: {a: [{url: "https://x/l", refresh: 10s}]}`, "at least 1m0s"},
 		"file refresh": {
 			`lists: {a: [{file: x, refresh: 1h}]}`,
 			"refresh, timeout and headers are for url sources only",
@@ -367,13 +348,12 @@ func TestLoad_FileErrors(t *testing.T) {
 func TestLoad_AnchorsAndExtensions(t *testing.T) {
 	t.Parallel()
 	cfg, err := load(t, map[string]string{"config.yaml": minimal + `
-x-rules: &rules [{allow: {method: GET}}]
-routes:
-  - name: a
-    rules: *rules
+x-rules: &rules [{allow: {cidr: 10.0.0.0/8}}]
+policies:
+  a: *rules
 `}, nil)
 	require.NoError(t, err)
-	assert.Equal(t, StringList{"GET"}, cfg.Routes[0].Rules[0].Allow.Method)
+	assert.Equal(t, StringList{"10.0.0.0/8"}, cfg.Policies[0].Rules[0].Allow.CIDR)
 }
 
 func TestParseByteSize(t *testing.T) {

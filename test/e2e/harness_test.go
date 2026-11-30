@@ -114,7 +114,7 @@ var geoNets = []geoiptest.Network{
 }
 
 // newEnv writes the standard setup: a main file with every listener, log and GeoIP
-// setting, a source directory with lists, policies and routes, local list files and an
+// setting, a source directory with lists and policies, local list files and an
 // HTTPS list (served by a test server whose certificate the process trusts through
 // SSL_CERT_FILE).
 func newEnv(t *testing.T) *env {
@@ -145,7 +145,7 @@ func newEnv(t *testing.T) *env {
 	e.write("config.yaml", e.mainConfig("60s"))
 	e.write("lists/admins.txt", "192.0.2.10\n2001:db8:a::/48\n")
 	e.write("lists/block.txt", "# local blocklist\n203.0.113.5\n")
-	e.write("policies/routes.yaml", e.routes(""))
+	e.write("policies/policies.yaml", e.policies(""))
 	return e
 }
 
@@ -164,8 +164,8 @@ sources: [{path: policies}]
 `, e.public, idle, e.admin)
 }
 
-// routes is the source file; extra is inserted as the first rule of route shop.
-func (e *env) routes(extra string) string {
+// policies is the source file; extra is inserted as the first rule of policy shop.
+func (e *env) policies(extra string) string {
 	return fmt.Sprintf(`lists:
   admins: [{file: ../lists/admins.txt}]
   blocklist:
@@ -177,31 +177,17 @@ policies:
   baseline:
     - {name: blocklist, deny: {list: blocklist}}
     - {name: dach, deny: {not: {country: [DE, AT, CH]}}}
-routes:
-  - name: admin
-    host: admin.test
-    path: /admin
-    rules: [{name: admins, allow: {list: admins}}]
-  - name: shop
-    host: [shop.test, "*.shop.test"]
-    rules:
-%s      - use: baseline
-      - {name: everyone, allow: always}
-  - name: api
-    host: api.test
-    rules:
-      - {name: key, allow: {header: {X-Api-Key: {equals: ["${E2E_API_KEY}"]}}}}
-      - {name: read, allow: {method: [GET, HEAD], not: {path: [/internal]}}}
-  - name: geo
-    host: geo.test
-    rules:
-      - {name: bad-asn, deny: {asn: [64500]}}
-      - {name: munich, allow: {region: [DE-BY], city: [munich]}}
-      - {name: profile, allow: {path_regex: ['^/u/[0-9]+$']}}
-  - name: fallback
-    host: "*"
-    path: /public
-    rules: [{name: open, allow: always}]
+  admin: [{name: admins, allow: {list: admins}}]
+  shop:
+%s    - use: baseline
+    - {name: everyone, allow: always}
+  api:
+    - {name: key, allow: {header: {X-Api-Key: {equals: ["${E2E_API_KEY}"]}}}}
+    - {name: client, allow: {header: {X-Client: {regex: '^app/[0-9]+$'}}}}
+  geo:
+    - {name: bad-asn, deny: {asn: [64500]}}
+    - {name: munich, allow: {region: [DE-BY], city: [munich]}}
+  public: [{name: open, allow: always}]
 `, e.remote.srv.URL, extra)
 }
 
@@ -315,11 +301,20 @@ func (p *proc) stop() (time.Duration, error) {
 	}
 }
 
-// fwd is one forwarded request: the original client IP chain, host, URI and method.
+// fwd is one auth request: the policy the proxy names, the client IP chain and further
+// headers of the original request.
 type fwd struct {
-	xff, host, uri, method string
-	headers                map[string]string
-	path                   string // /verify by default
+	policy, xff string
+	headers     map[string]string
+	path        string // /verify/<policy> by default
+}
+
+// target returns the request path of f.
+func (f fwd) target() string {
+	if f.path != "" {
+		return f.path
+	}
+	return "/verify/" + f.policy
 }
 
 // verify asks the public listener and returns the status.
@@ -331,20 +326,11 @@ func (e *env) verify(f fwd) int {
 
 func (e *env) verifyWith(c *http.Client, f fwd) (int, string) {
 	e.t.Helper()
-	if f.path == "" {
-		f.path = "/verify"
-	}
-	req, err := http.NewRequest(http.MethodGet, "http://"+e.public+f.path, nil)
+	req, err := http.NewRequest(http.MethodGet, "http://"+e.public+f.target(), nil)
 	require.NoError(e.t, err)
-	set := func(k, v string) {
-		if v != "" {
-			req.Header.Set(k, v)
-		}
+	if f.xff != "" {
+		req.Header.Set("X-Forwarded-For", f.xff)
 	}
-	set("X-Forwarded-For", f.xff)
-	set("X-Forwarded-Host", f.host)
-	set("X-Forwarded-Uri", f.uri)
-	set("X-Forwarded-Method", f.method)
 	for k, v := range f.headers {
 		req.Header.Set(k, v)
 	}
@@ -395,17 +381,11 @@ func (e *env) eventually(f fwd, want int, msg string) {
 // tryVerify is verify for polling: it returns 0 on a transport error instead of failing
 // (require must not be called from Eventually's goroutine).
 func (e *env) tryVerify(f fwd) int {
-	if f.path == "" {
-		f.path = "/verify"
-	}
-	req, err := http.NewRequest(http.MethodGet, "http://"+e.public+f.path, nil)
+	req, err := http.NewRequest(http.MethodGet, "http://"+e.public+f.target(), nil)
 	if err != nil {
 		return 0
 	}
 	req.Header.Set("X-Forwarded-For", f.xff)
-	req.Header.Set("X-Forwarded-Host", f.host)
-	req.Header.Set("X-Forwarded-Uri", f.uri)
-	req.Header.Set("X-Forwarded-Method", f.method)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return 0

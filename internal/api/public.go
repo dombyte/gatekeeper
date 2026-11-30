@@ -24,14 +24,14 @@ type PublicDeps struct {
 	Log   zerolog.Logger
 }
 
-// Warnings about single requests (untrusted peer, unknown route) are sampled: a client
+// Warnings about single requests (untrusted peer, unknown policy) are sampled: a client
 // hammering the public port must not flood the log. Metrics count every request.
 const (
 	warnBurst  = 5
 	warnPeriod = time.Minute
 )
 
-// Public serves /verify, /verify/{route} and /health for the reverse proxy.
+// Public serves /verify/{policy} and /health for the reverse proxy.
 type Public struct {
 	d        PublicDeps
 	warn     zerolog.Logger
@@ -56,14 +56,14 @@ func NewPublic(d PublicDeps, stopping *atomic.Bool) (*Public, error) {
 	}, nil
 }
 
-// ServeHTTP serves /verify (any method), /verify/<route> and GET /health; anything else
-// is 404. The three endpoints are matched directly: a ServeMux allocates per request. A
-// panic is answered with a deny.
+// ServeHTTP serves /verify/<policy> (any method) and GET /health; anything else is 404.
+// The endpoints are matched directly: a ServeMux allocates per request. A panic is
+// answered with a deny.
 func (p *Public) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer p.recoverDeny(w, r)
-	switch endpoint, route := publicEndpoint(r); endpoint {
-	case EndpointVerify, EndpointVerifyRoute:
-		p.verify(w, r, endpoint, route)
+	switch endpoint, name := publicEndpoint(r); endpoint {
+	case EndpointVerify:
+		p.verify(w, r, name)
 	case endpointHealth:
 		p.health(w, r)
 	default:
@@ -74,18 +74,16 @@ func (p *Public) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // endpointHealth is /health (not recorded in metrics).
 const endpointHealth = "health"
 
-// publicEndpoint returns the endpoint of r and, for /verify/<route>, the route name; ""
-// when r matches no endpoint.
-func publicEndpoint(r *http.Request) (endpoint, route string) {
+// publicEndpoint returns the endpoint of r and, for /verify/<policy>, the policy name;
+// "" when r matches no endpoint. /verify without a name is no endpoint: the proxy always
+// names the policy, so nothing it forwards decides which rules apply.
+func publicEndpoint(r *http.Request) (endpoint, name string) {
 	path := r.URL.Path
-	if path == "/verify" {
-		return EndpointVerify, ""
-	}
-	if route, ok := strings.CutPrefix(path, "/verify/"); ok {
-		if route == "" || strings.Contains(route, "/") {
+	if name, ok := strings.CutPrefix(path, "/verify/"); ok {
+		if name == "" || strings.Contains(name, "/") {
 			return "", ""
 		}
-		return EndpointVerifyRoute, route
+		return EndpointVerify, name
 	}
 	if path == "/health" && isRead(r.Method) {
 		return endpointHealth, ""
@@ -96,71 +94,45 @@ func publicEndpoint(r *http.Request) (endpoint, route string) {
 // isRead reports GET and HEAD.
 func isRead(method string) bool { return method == http.MethodGet || method == http.MethodHead }
 
-// verify decides one forwarded request and answers allow or deny.
-func (p *Public) verify(w http.ResponseWriter, r *http.Request, endpoint, route string) {
+// maxLogName bounds a policy name in a log line: for an unknown policy it is whatever
+// the caller put in the URL.
+const maxLogName = 64
+
+// verify decides one forwarded request by the named policy and answers allow or deny.
+func (p *Public) verify(w http.ResponseWriter, r *http.Request, name string) {
 	start := p.d.Clock.Now()
 	st := p.d.State.Current()
-	req, reason := p.request(r, st, route != "")
-	var d policy.Decision
-	switch {
-	case reason != policy.ReasonRule:
-		d = policy.Decision{Reason: reason}
-	case route != "":
-		d = st.Policy.EvaluateRoute(route, &req)
-	default:
-		d = st.Policy.Evaluate(&req)
+	req, reason := p.request(r, st)
+	d := policy.Decision{Reason: reason}
+	if reason == policy.ReasonRule {
+		d = st.Policy.Evaluate(name, &req)
 	}
 	p.respond(w, st, d.Allowed)
-	st.Recorder.Decision(endpoint, d, req.IP, p.d.Clock.Now().Sub(start))
-	if d.Reason == policy.ReasonUnknownRoute {
-		p.warn.Warn().Str("route", route).Msg("verify for an unknown route")
+	st.Recorder.Decision(EndpointVerify, d, req.IP, p.d.Clock.Now().Sub(start))
+	if d.Reason == policy.ReasonUnknownPolicy {
+		p.warn.Warn().Str("policy", truncate(name, maxLogName)).
+			Msg("verify for an unknown policy")
 	}
 	logDecision(p.d.Log, st, d, &req)
 }
 
-// request builds the normalised request from the forwarded headers. The reason is
+// request builds the request from the peer and the client IP header. The reason is
 // ReasonRule when the request can be evaluated, else why it cannot.
-func (p *Public) request(r *http.Request, st *State, named bool) (policy.Request, policy.Reason) {
+func (p *Public) request(r *http.Request, st *State) (policy.Request, policy.Reason) {
 	peer, ok := peerAddr(r)
 	if !ok || !st.TrustedProxies.Contains(peer) {
 		p.warn.Warn().Str("peer", formatIP(peer, st.LogIP)).Msg("request from an untrusted peer")
 		return policy.Request{IP: peer}, policy.ReasonUntrustedPeer
 	}
-	h, s := r.Header, st.Request
-	req := policy.Request{Header: h}
-	var valid [7]bool
-	req.IP, valid[0] = clientIP(h[s.ClientIPHeader], st.TrustedProxies)
-	uri, method, host := h[s.URIHeader], h[s.MethodHeader], h[s.HostHeader]
-	// Two values of a header that names one thing are ambiguous: the proxy and the
-	// backend could each use another one.
-	valid[1], valid[2], valid[3] = len(uri) <= 1, len(method) <= 1, len(host) <= 1
-	req.Path, valid[4] = normalizePath(first(uri), s.LowercasePaths)
-	req.Method, valid[5] = normalizeMethod(first(method))
-	req.Host, valid[6] = forwardedHost(first(host), named)
-	if valid != [7]bool{true, true, true, true, true, true, true} {
+	req := policy.Request{Header: r.Header}
+	if req.IP, ok = clientIP(r.Header[st.ClientIPHeader], st.TrustedProxies); !ok {
 		return req, policy.ReasonBadRequest
 	}
 	return req, policy.ReasonRule
 }
 
-// forwardedHost normalises the forwarded host; it may be missing for a named route.
-func forwardedHost(host string, named bool) (string, bool) {
-	if named && host == "" {
-		return "", true
-	}
-	return normalizeHost(host)
-}
-
-// first returns the first value of a header, or "".
-func first(values []string) string {
-	if len(values) == 0 {
-		return ""
-	}
-	return values[0]
-}
-
 // respond writes the allow status with an empty body, or the deny status with
-// "Forbidden". Nothing in the response names the route or rule: proxies pass a deny
+// "Forbidden". Nothing in the response names the policy or rule: proxies pass a deny
 // response on to the client.
 func (p *Public) respond(w http.ResponseWriter, st *State, allowed bool) {
 	if allowed {

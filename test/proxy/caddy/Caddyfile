@@ -1,4 +1,5 @@
-# Caddy with forward_auth (README "Caddy").
+# Caddy with forward_auth (README "Caddy"). Every handle names its gatekeeper policy; the
+# last handle and the default site deny everything without a policy of its own.
 {
 	admin off
 	auto_https off
@@ -9,16 +10,32 @@
 	}
 }
 
-:80 {
+(gatekeeper) {
+	forward_auth gatekeeper:8080 {
+		uri /verify/{args[0]}
+	}
+}
+
+http://app.test:80 {
+	# Only to measure the proxy without gatekeeper; do not copy.
 	handle /open/* {
 		reverse_proxy backend:80
 	}
-	handle /app/* {
-		forward_auth gatekeeper:8080 {
-			uri /verify
-			# trusted_proxies keeps the client's X-Forwarded-Host otherwise.
-			header_up X-Forwarded-Host {host}
-		}
+	handle /app/admin/* {
+		import gatekeeper app-admin
 		reverse_proxy backend:80
 	}
+	handle /app/* {
+		import gatekeeper app
+		reverse_proxy backend:80
+	}
+	handle {
+		import gatekeeper deny-all
+		reverse_proxy backend:80
+	}
+}
+
+:80 {
+	import gatekeeper deny-all
+	reverse_proxy backend:80
 }

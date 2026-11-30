@@ -4,6 +4,14 @@ entryPoints:
     address: ":80"
     forwardedHeaders:
       insecure: true # the test client plays the edge and sets X-Forwarded-For
+    # The router decides which gatekeeper policy applies, so the path Traefik matches must
+    # be the path the backend serves. An encoded slash or backslash is routed by Traefik
+    # as part of one segment but decoded by many backends (/app/x/..%2fadmin/x matches
+    # the /app/ router, the backend serves /app/admin/x): refuse them (400).
+    http:
+      encodedCharacters:
+        allowEncodedSlash: false
+        allowEncodedBackSlash: false
 providers:
   file:
     filename: /etc/traefik/dynamic.yaml

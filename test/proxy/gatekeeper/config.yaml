@@ -8,14 +8,14 @@ cache_dir: /var/lib/gatekeeper
 # test setup: in production list the proxies themselves, not whole ranges.
 trusted_proxies: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]
 
-routes:
-  - name: app
-    host: app.test
-    path: /app
-    rules:
-      - name: no-delete
-        deny: {method: [DELETE]}
-      - name: admin-area
-        deny: {path: [/app/admin], not: {cidr: [203.0.113.7/32]}}
-      - name: test-net
-        allow: {cidr: [203.0.113.0/24]}
+# One policy per proxy location (nginx.conf, dynamic.yaml, Caddyfile): the proxy names it
+# in /verify/<policy>.
+policies:
+  app:
+    - name: test-net
+      allow: {cidr: [203.0.113.0/24]}
+  app-admin:
+    - name: the-admin
+      allow: {cidr: [203.0.113.7/32]}
+  deny-all:
+    - deny: always

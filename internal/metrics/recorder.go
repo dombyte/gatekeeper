@@ -16,40 +16,40 @@ import (
 // created, so Decision does no label lookups.
 type Recorder struct {
 	m         *Metrics
-	routes    [][numDecisions]prometheus.Counter
+	policies  [][numDecisions]prometheus.Counter
 	rules     []prometheus.Counter
 	countries bool
 }
 
-// Bind returns the recorder for snapshot s and deletes the series of routes and rules
+// Bind returns the recorder for snapshot s and deletes the series of policies and rules
 // that s no longer has. With countries, decisions are also counted per country. Bind is
 // called by one goroutine (the reloader).
 func (m *Metrics) Bind(s *policy.Snapshot, countries bool) *Recorder {
 	r := &Recorder{m: m, countries: countries, rules: make([]prometheus.Counter, s.RuleCount())}
-	routes, rules := map[[2]string]bool{}, map[[3]string]bool{}
-	for _, rt := range s.Routes() {
+	policies, rules := map[[2]string]bool{}, map[[3]string]bool{}
+	for _, p := range s.Policies() {
 		var pair [numDecisions]prometheus.Counter
 		for d, decision := range decisionLabels() {
-			pair[d] = m.routeVec.WithLabelValues(rt.Name, decision)
-			routes[[2]string{rt.Name, decision}] = true
+			pair[d] = m.policyVec.WithLabelValues(p.Name, decision)
+			policies[[2]string{p.Name, decision}] = true
 		}
-		r.routes = append(r.routes, pair)
-		for i := range rt.Rules {
-			rule := &rt.Rules[i]
-			labels := [3]string{rt.Name, rule.Name, rule.Action.String()}
+		r.policies = append(r.policies, pair)
+		for i := range p.Rules {
+			rule := &p.Rules[i]
+			labels := [3]string{p.Name, rule.Name, rule.Action.String()}
 			r.rules[rule.Index] = m.ruleVec.WithLabelValues(labels[:]...)
 			rules[labels] = true
 		}
 	}
-	m.deleteStale(routes, rules)
+	m.deleteStale(policies, rules)
 	return r
 }
 
-// deleteStale deletes the route and rule series not in routes and rules.
-func (m *Metrics) deleteStale(routes map[[2]string]bool, rules map[[3]string]bool) {
-	for labels := range m.boundRoutes {
-		if !routes[labels] {
-			m.routeVec.DeleteLabelValues(labels[:]...)
+// deleteStale deletes the policy and rule series not in policies and rules.
+func (m *Metrics) deleteStale(policies map[[2]string]bool, rules map[[3]string]bool) {
+	for labels := range m.boundPolicies {
+		if !policies[labels] {
+			m.policyVec.DeleteLabelValues(labels[:]...)
 		}
 	}
 	for labels := range m.boundRules {
@@ -57,7 +57,7 @@ func (m *Metrics) deleteStale(routes map[[2]string]bool, rules map[[3]string]boo
 			m.ruleVec.DeleteLabelValues(labels[:]...)
 		}
 	}
-	m.boundRoutes, m.boundRules = routes, rules
+	m.boundPolicies, m.boundRules = policies, rules
 }
 
 // Decision records one decision of endpoint (api.Endpoint…) for client ip.
@@ -71,8 +71,8 @@ func (r *Recorder) Decision(endpoint string, d policy.Decision, ip netip.Addr,
 			d.Reason.String(), ipVersionLabels()[v])
 	})
 	r.m.durations[e].Observe(elapsed.Seconds())
-	if d.Route != nil && d.Route.Index < len(r.routes) {
-		r.routes[d.Route.Index][allowed].Inc()
+	if d.Policy != nil && d.Policy.Index < len(r.policies) {
+		r.policies[d.Policy.Index][allowed].Inc()
 	}
 	if d.Rule != nil && d.Rule.Index < len(r.rules) {
 		r.rules[d.Rule.Index].Inc()
@@ -84,14 +84,10 @@ func (r *Recorder) Decision(endpoint string, d policy.Decision, ip netip.Addr,
 
 // endpointIndex returns the index of endpoint in endpoints (verify for unknown ones).
 func endpointIndex(endpoint string) int {
-	switch endpoint {
-	case "verify_route":
+	if endpoint == "check" {
 		return 1
-	case "check":
-		return 2 //nolint:mnd // index in endpoints
-	default:
-		return 0
 	}
+	return 0
 }
 
 // ipVersionIndex returns the index of ip's version in ipVersions.

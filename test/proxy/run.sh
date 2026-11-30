@@ -65,21 +65,22 @@ echo "== end-to-end checks through each proxy"
 for p in "nginx $NGINX_PORT" "traefik $TRAEFIK_PORT" "caddy $CADDY_PORT"; do
     set -- $p
     expect "$1" "$2" 200 GET /open/x 198.51.100.7                  # no forward auth
-    expect "$1" "$2" 200 GET /app/x 203.0.113.7                    # allowed network
-    expect "$1" "$2" 403 GET /app/x 198.51.100.7                   # default deny
+    expect "$1" "$2" 200 GET /app/x 203.0.113.7                    # policy app: allowed network
+    expect "$1" "$2" 403 GET /app/x 198.51.100.7                   # policy app: default deny
     expect "$1" "$2" 403 GET /app/x "203.0.113.7, 198.51.100.7"    # spoofed left entry ignored
-    expect "$1" "$2" 200 GET /app/admin/x 203.0.113.7              # admin area, the admin
-    expect "$1" "$2" 403 GET /app/admin/x 203.0.113.8              # admin area, others
-    expect "$1" "$2" '4*' GET '/app/x/..%2fadmin/x' 203.0.113.8     # encoded traversal
-    expect "$1" "$2" '4*' GET '/app/%2e%2e/app/admin' 203.0.113.8   # dot-dot into admin
-    expect "$1" "$2" 403 DELETE /app/x 203.0.113.7                 # original method forwarded
     expect "$1" "$2" 200 POST /app/x 203.0.113.7
-    expect "$1" "$2" 403 GET /app/x 203.0.113.7 other.test         # original host forwarded
+    expect "$1" "$2" 200 GET /app/admin/x 203.0.113.7              # policy app-admin: the admin
+    expect "$1" "$2" 403 GET /app/admin/x 203.0.113.8              # policy app-admin: others
     expect "$1" "$2" 200 GET '/app/x?admin=1' 203.0.113.7          # query ignored
-    expect "$1" "$2" '4*' GET '/app/admin./x' 203.0.113.8           # trimmed by Windows
-    # Forwarded headers the client sends itself never reach gatekeeper.
+    # The proxy selects the policy: path tricks must still end in app-admin, or be refused.
+    expect "$1" "$2" '4*' GET '/app/x/..%2fadmin/x' 203.0.113.8     # encoded traversal
+    expect "$1" "$2" '4*' GET '/app/%2e%2e/app/admin/x' 203.0.113.8 # dot-dot into admin
+    expect "$1" "$2" '4*' GET '/app//admin/x' 203.0.113.8           # repeated slash
+    # The catch-all: hosts and paths without a policy of their own are denied.
+    expect "$1" "$2" 403 GET /other 203.0.113.7
+    expect "$1" "$2" 403 GET /app/x 203.0.113.7 other.test
+    # Forwarded headers the client sends itself select nothing.
     expect "$1" "$2" 403 GET /app/admin/x 203.0.113.8 app.test 'X-Forwarded-Uri: /app/x'
-    expect "$1" "$2" 403 DELETE /app/x 203.0.113.7 app.test 'X-Forwarded-Method: GET'
     expect "$1" "$2" 403 GET /app/x 203.0.113.7 other.test 'X-Forwarded-Host: app.test'
 done
 

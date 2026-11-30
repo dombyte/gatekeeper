@@ -44,7 +44,7 @@ log:
 # also at startup). Must be writable. Remote lists must use https://.
 cache_dir: /var/lib/gatekeeper
 
-# Required. Peers allowed to call /verify and to set the forwarded headers below.
+# Required. Peers allowed to call /verify/<policy> and to name the client below.
 # Requests from any other peer are denied (reason untrusted_peer). The client IP is the
 # rightmost address in the client IP header that is not a trusted proxy; a header with
 # trusted proxies only is denied (bad_request). List the proxies, not whole ranges: a
@@ -55,15 +55,11 @@ trusted_proxies:
   - ::1/128
   - 172.30.0.10/32       # e.g. the reverse proxy, with a fixed address on its network
 
-# Headers the reverse proxy sends with the original request.
-# Traefik forwardAuth and Caddy forward_auth use these defaults; for nginx auth_request
-# set them with proxy_set_header (see README).
+# The header in which the reverse proxy names the client address (Traefik and Caddy
+# send X-Forwarded-For; for nginx set it with proxy_set_header, see README). Which
+# policy decides is named by the proxy in the URL (/verify/<policy>), not by a header.
 request:
   client_ip_header: X-Forwarded-For
-  host_header: X-Forwarded-Host
-  uri_header: X-Forwarded-Uri
-  method_header: X-Forwarded-Method
-  lowercase_paths: false # true for case-insensitive backends (IIS): /ADMIN matches /admin
 
 response:
   allow_status: 200
@@ -78,11 +74,11 @@ geoip:
   city: /data/geoip/GeoLite2-City.mmdb
   asn: /data/geoip/GeoLite2-ASN.mmdb
 
-# Further files with lists, policies and routes. A directory loads every *.yaml/*.yml
+# Further files with lists and policies. A directory loads every *.yaml/*.yml
 # in it (not recursive), in name order. Relative paths are relative to this file.
-# Names of lists, policies and routes must be unique across all files.
+# Names of lists and policies must be unique across all files.
 sources:
   - path: policies/
 
-# Lists, policies and routes MAY also be defined here, exactly as in a source file.
+# Lists and policies MAY also be defined here, exactly as in a source file.
 # See example/policies/ for their format.

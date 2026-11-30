@@ -16,12 +16,15 @@ import (
 	"github.com/maxmind/mmdbwriter/mmdbtype"
 )
 
-// Request is one original request as the reverse proxy forwards it.
+// Request is one auth request as the reverse proxy sends it: the policy it names, the
+// client IP and the headers it copies from the original request. Host, Path and Method
+// describe the original request for the proxy benchmark only.
 type Request struct {
+	Policy  string            `json:"policy,omitempty"`
 	IP      string            `json:"ip"`
-	Host    string            `json:"host"`
-	Path    string            `json:"path"`
-	Method  string            `json:"method"`
+	Host    string            `json:"host,omitempty"`
+	Path    string            `json:"path,omitempty"`
+	Method  string            `json:"method,omitempty"`
 	Headers map[string]string `json:"headers,omitempty"`
 }
 
@@ -35,15 +38,15 @@ type Scenario struct {
 
 // ScenarioFile is written by gen and read by suite.
 type ScenarioFile struct {
-	Routes      int        `json:"routes"`
+	Policies    int        `json:"policies"`
 	ListEntries int        `json:"list_entries"`
 	Scenarios   []Scenario `json:"scenarios"`
 }
 
 const (
-	benchRoutes  = 100
-	benchToken   = "bench-token-0123456789abcdef"
-	variantsEach = 64
+	benchPolicies = 100
+	benchToken    = "bench-token-0123456789abcdef"
+	variantsEach  = 64
 )
 
 // The address plan of the generated data. The blocklist never covers these ranges.
@@ -90,16 +93,16 @@ func runGen(args []string) error {
 	if err := writeFile(*dir, "config.yaml", mainConfig(*listen, *admin, *trusted)); err != nil {
 		return err
 	}
-	if err := writeFile(*dir, "policies/routes.yaml", routesConfig()); err != nil {
+	if err := writeFile(*dir, "policies/policies.yaml", policiesConfig()); err != nil {
 		return err
 	}
-	sf := ScenarioFile{Routes: benchRoutes, ListEntries: *entries, Scenarios: scenarios(blocked, r)}
+	sf := ScenarioFile{Policies: benchPolicies, ListEntries: *entries, Scenarios: scenarios(blocked, r)}
 	raw, err := json.MarshalIndent(sf, "", "  ")
 	if err != nil {
 		return err
 	}
-	fmt.Printf("generated %s: %d routes, %d list entries, %d scenarios\n",
-		*dir, benchRoutes, *entries, len(sf.Scenarios))
+	fmt.Printf("generated %s: %d policies, %d list entries, %d scenarios\n",
+		*dir, benchPolicies, *entries, len(sf.Scenarios))
 	return writeFile(*dir, "scenarios.json", string(raw))
 }
 
@@ -130,9 +133,9 @@ sources: [{path: policies}]
 `, listen, admin, tp.String())
 }
 
-// routesConfig is 100 routes (half exact, half wildcard hosts, three paths each) that
-// all use the same rule chain, so every matcher type is on the path of some scenario.
-func routesConfig() string {
+// policiesConfig is 100 policies that all use the same rule chain, so every matcher type
+// is on the path of some scenario.
+func policiesConfig() string {
 	var sb strings.Builder
 	sb.WriteString(`lists:
   blocklist: [{file: ../lists/blocklist.txt}]
@@ -141,37 +144,17 @@ policies:
   baseline:
     - {name: blocklist, deny: {list: blocklist}}
     - {name: dach-only, deny: {not: {country: [DE, AT, CH]}}}
-routes:
 `)
-	for i := range benchRoutes {
-		fmt.Fprintf(&sb, `  - name: r%d
-    host: %q
-    path: [/, /api, /admin/area%d]
-    rules:
-      - {name: admins, allow: {list: admins, method: [GET, POST]}}
-      - use: baseline
-      - {name: public-api, allow: {path: [/api/public]}}
-      - {name: token, allow: {header: {X-Token: {equals: [%s]}}}}
-      - {name: profile, allow: {path_regex: ['^/u/[0-9]+/profile$']}}
-      - {name: munich-isp, allow: {region: [DE-BY], city: [Munich], asn: [3320]}}
-`, i, routeHost(i), i, benchToken)
+	for i := range benchPolicies {
+		fmt.Fprintf(&sb, `  r%d:
+    - {name: admins, allow: {list: admins}}
+    - use: baseline
+    - {name: token, allow: {header: {X-Token: {equals: [%s]}}}}
+    - {name: agent, allow: {header: {X-Client: {regex: '^app/[0-9]+$'}}}}
+    - {name: munich-isp, allow: {region: [DE-BY], city: [Munich], asn: [3320]}}
+`, i, benchToken)
 	}
 	return sb.String()
-}
-
-// routeHost is the configured host of route i; requestHost a host that selects it.
-func routeHost(i int) string {
-	if i%2 == 1 {
-		return fmt.Sprintf("*.svc%d.bench.test", i)
-	}
-	return fmt.Sprintf("app%d.bench.test", i)
-}
-
-func requestHost(i int) string {
-	if i%2 == 1 {
-		return fmt.Sprintf("web.eu.svc%d.bench.test", i)
-	}
-	return fmt.Sprintf("app%d.bench.test", i)
 }
 
 // writeBlocklist writes n random IPv4 /32 outside the reserved ranges and returns a
@@ -296,7 +279,7 @@ type scenarioSpec struct {
 }
 
 // scenarios returns one scenario per decision path, each with 64 request variants
-// spread over the 100 routes (exact and wildcard hosts).
+// spread over the 100 policies.
 func scenarios(blocked []string, r *rand.Rand) []Scenario {
 	ipIn := func(p netip.Prefix) string {
 		b := p.Addr().As4()
@@ -306,54 +289,58 @@ func scenarios(blocked []string, r *rand.Rand) []Scenario {
 			b[2] | byte(u>>8), b[3] | byte(u),
 		}).String()
 	}
-	req := func(i int, ip, path string) Request {
-		// 37 is coprime to 100: the variants spread over exact and wildcard hosts.
-		return Request{IP: ip, Host: requestHost(i * 37 % benchRoutes), Path: path, Method: "GET"}
+	req := func(i int, ip string) Request {
+		// 37 is coprime to 100: the variants spread over all policies.
+		return Request{Policy: fmt.Sprintf("r%d", i*37%benchPolicies), IP: ip}
 	}
 	specs := []scenarioSpec{
 		{
 			"allow-list", "admin IP, allowed by the first rule (list lookup)", 200,
-			func(i int) Request { return req(i, ipIn(adminNet), "/api/users?page=2") },
+			func(i int) Request { return req(i, ipIn(adminNet)) },
 		},
 		{
 			"deny-blocklist", "IP in the 1 M-entry blocklist, denied by rule 2", 403,
-			func(i int) Request { return req(i, blocked[i%len(blocked)], "/") },
+			func(i int) Request { return req(i, blocked[i%len(blocked)]) },
 		},
 		{
 			"deny-geo", "US IP, denied by not country (GeoIP Country)", 403,
-			func(i int) Request { return req(i, ipIn(usNet), "/") },
+			func(i int) Request { return req(i, ipIn(usNet)) },
 		},
 		{
 			"allow-header", "DE IP with a token, allowed by the header equals rule", 200,
 			func(i int) Request {
-				q := req(i, ipIn(deHeNet), "/api/orders")
+				q := req(i, ipIn(deHeNet))
 				q.Headers = map[string]string{"X-Token": benchToken}
 				return q
 			},
 		},
 		{
-			"allow-regex", "DE IP, allowed by path_regex", 200,
-			func(i int) Request { return req(i, ipIn(deHeNet), fmt.Sprintf("/u/%d/profile", i)) },
-		},
-		{
-			"allow-city-asn", "DE-BY IP, allowed by region + city + asn (every rule checked)", 200,
-			func(i int) Request { return req(i, ipIn(deByNet), "/shop/cart") },
-		},
-		{
-			"default-deny", "DE-HE IP, no rule matches: all 7 rules evaluated", 403,
-			func(i int) Request { return req(i, ipIn(deHeNet), "/shop/cart") },
-		},
-		{
-			"no-route", "unknown host, denied before any rule", 403,
+			"allow-regex", "DE IP, allowed by a header regex", 200,
 			func(i int) Request {
-				q := req(i, ipIn(deByNet), "/")
-				q.Host = fmt.Sprintf("host%d.unknown.test", i)
+				q := req(i, ipIn(deHeNet))
+				q.Headers = map[string]string{"X-Client": fmt.Sprintf("app/%d", i)}
 				return q
 			},
 		},
 		{
-			"bad-request", "double-encoded path (%2e%2e), denied by normalisation", 403,
-			func(i int) Request { return req(i, ipIn(deByNet), "/a/%252e%252e/admin") },
+			"allow-city-asn", "DE-BY IP, allowed by region + city + asn (every rule checked)", 200,
+			func(i int) Request { return req(i, ipIn(deByNet)) },
+		},
+		{
+			"default-deny", "DE-HE IP, no rule matches: all 6 rules evaluated", 403,
+			func(i int) Request { return req(i, ipIn(deHeNet)) },
+		},
+		{
+			"unknown-policy", "policy name that is not defined, denied before any rule", 403,
+			func(i int) Request {
+				q := req(i, ipIn(deByNet))
+				q.Policy = fmt.Sprintf("nope%d", i)
+				return q
+			},
+		},
+		{
+			"bad-request", "client IP header without an address, denied before any rule", 403,
+			func(i int) Request { return req(i, "unknown") },
 		},
 	}
 	out := make([]Scenario, 0, len(specs))

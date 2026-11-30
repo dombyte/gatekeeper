@@ -30,11 +30,11 @@ func (noGeo) LocationCount() int                           { return 0 }
 func (noGeo) LocationInfo(uint32) (uint16, string, string) { return 0, "", "" }
 func (noGeo) ASN(netip.Addr) (uint32, bool)                { return 0, false }
 
-func snapshot(t *testing.T, routes string) *policy.Snapshot {
+func snapshot(t *testing.T, policies string) *policy.Snapshot {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	require.NoError(t, os.WriteFile(path, []byte("version: 1\ntrusted_proxies: [::1]\nroutes:\n"+
-		routes), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte("version: 1\ntrusted_proxies: [::1]\npolicies:\n"+
+		policies), 0o600))
 	cfg, err := config.Load(path, func(string) string { return "" })
 	require.NoError(t, err)
 	s, _, err := policy.Compile(cfg, map[string]*bart.Lite{}, noGeo{})
@@ -61,24 +61,23 @@ func scrape(t *testing.T, m *Metrics) string {
 func TestRecorder(t *testing.T) {
 	t.Parallel()
 	m, clock := newMetrics(t)
-	s := snapshot(t, `  - {name: a, host: a.test, rules: [{name: ok, allow: always}]}
-  - {name: b, host: b.test, rules: [{deny: {method: [POST]}}]}
+	s := snapshot(t, `  a: [{name: ok, allow: always}]
+  b: [{deny: always}]
 `)
 	r := m.Bind(s, true)
 	de, _ := util.PackCountry("DE")
 	v4, v6 := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("2001:db8::1")
-	r.Decision("verify", s.Evaluate(&policy.Request{IP: v4, Host: "a.test", Path: "/"}), v4,
-		time.Millisecond)
-	d := s.Evaluate(&policy.Request{IP: v6, Host: "b.test", Path: "/", Method: "POST"})
+	r.Decision("verify", s.Evaluate("a", &policy.Request{IP: v4}), v4, time.Millisecond)
+	d := s.Evaluate("b", &policy.Request{IP: v6})
 	d.Country = de
-	r.Decision("verify_route", d, v6, time.Millisecond)
+	r.Decision("verify", d, v6, time.Millisecond)
 	r.Decision("check", policy.Decision{Reason: policy.ReasonUntrustedPeer}, netip.Addr{}, 0)
 
 	req := m.requestVec.WithLabelValues
 	assert.InDelta(t, 1, testutil.ToFloat64(req("verify", "allow", "rule", "4")), 0)
-	assert.InDelta(t, 1, testutil.ToFloat64(req("verify_route", "deny", "rule", "6")), 0)
+	assert.InDelta(t, 1, testutil.ToFloat64(req("verify", "deny", "rule", "6")), 0)
 	assert.InDelta(t, 1, testutil.ToFloat64(req("check", "deny", "untrusted_peer", "none")), 0)
-	assert.InDelta(t, 1, testutil.ToFloat64(m.routeVec.WithLabelValues("a", "allow")), 0)
+	assert.InDelta(t, 1, testutil.ToFloat64(m.policyVec.WithLabelValues("a", "allow")), 0)
 	assert.InDelta(t, 1, testutil.ToFloat64(m.ruleVec.WithLabelValues("b", "#1", "deny")), 0)
 	assert.InDelta(t, 1, testutil.ToFloat64(m.countries.vec.WithLabelValues("DE", "deny")), 0)
 	assert.InDelta(t, 1, testutil.ToFloat64(m.countries.vec.WithLabelValues("unknown", "deny")), 0)
@@ -90,8 +89,8 @@ func TestRecorder(t *testing.T) {
 		`gatekeeper_build_info{commit="abc",go_version="go1.27.4",version="v1.2.3"} 1`,
 		"gatekeeper_uptime_seconds 90",
 		`gatekeeper_requests_total{decision="allow",endpoint="verify",ip_version="4",reason="rule"} 1`,
-		`gatekeeper_rule_matches_total{action="allow",route="a",rule="ok"} 1`,
-		`gatekeeper_request_duration_seconds_count{endpoint="verify"} 1`,
+		`gatekeeper_rule_matches_total{action="allow",policy="a",rule="ok"} 1`,
+		`gatekeeper_request_duration_seconds_count{endpoint="verify"} 2`,
 		"go_goroutines",
 	} {
 		assert.Contains(t, out, want)
@@ -104,15 +103,15 @@ func TestRecorder(t *testing.T) {
 func TestBind_DeletesRemovedSeries(t *testing.T) {
 	t.Parallel()
 	m, _ := newMetrics(t)
-	old := snapshot(t, "  - {name: gone, rules: [{name: x, allow: always}]}\n")
+	old := snapshot(t, "  gone: [{name: x, allow: always}]\n")
 	r := m.Bind(old, false)
-	r.Decision("verify", old.Evaluate(&policy.Request{Path: "/"}), netip.Addr{}, 0)
-	assert.Contains(t, scrape(t, m), `route="gone"`)
+	r.Decision("verify", old.Evaluate("gone", &policy.Request{}), netip.Addr{}, 0)
+	assert.Contains(t, scrape(t, m), `policy="gone"`)
 
-	next := snapshot(t, "  - {name: kept, rules: [{allow: always}]}\n")
+	next := snapshot(t, "  kept: [{allow: always}]\n")
 	m.Bind(next, false)
 	out := scrape(t, m)
-	assert.NotContains(t, out, `route="gone"`)
+	assert.NotContains(t, out, `policy="gone"`)
 	assert.NotContains(t, out, "requests_by_country_total{")
 }
 
@@ -120,7 +119,7 @@ func TestStateAndReload(t *testing.T) {
 	t.Parallel()
 	m, clock := newMetrics(t)
 	m.SetState(State{
-		Routes: 3, Rules: 7, Policies: 1,
+		Rules: 7, Policies: 3,
 		Lists: []ListState{{Name: "blocklist", Entries4: 10, Entries6: 2, Sources: []SourceState{
 			{Location: "https://feed/x", Up: true, LastSuccess: clock.Now(), Errors: 4},
 			{Location: "/lists/b.txt"},
@@ -132,7 +131,7 @@ func TestStateAndReload(t *testing.T) {
 	m.RestartRequired(true)
 	out := scrape(t, m)
 	for _, want := range []string{
-		"gatekeeper_routes 3", "gatekeeper_rules 7", "gatekeeper_policies 1", "gatekeeper_lists 1",
+		"gatekeeper_rules 7", "gatekeeper_policies 3", "gatekeeper_lists 1",
 		`gatekeeper_list_entries{family="ipv4",list="blocklist"} 10`,
 		`gatekeeper_list_entries{family="ipv6",list="blocklist"} 2`,
 		`gatekeeper_list_source_up{list="blocklist",source="https://feed/x"} 1`,
@@ -168,7 +167,7 @@ func BenchmarkDecision(b *testing.B) {
 	}
 	path := filepath.Join(b.TempDir(), "config.yaml")
 	if err := os.WriteFile(path, []byte(
-		"version: 1\ntrusted_proxies: [::1]\nroutes: [{name: a, rules: [{allow: always}]}]\n"),
+		"version: 1\ntrusted_proxies: [::1]\npolicies: {a: [{allow: always}]}\n"),
 		0o600); err != nil {
 		b.Fatal(err)
 	}
@@ -182,7 +181,7 @@ func BenchmarkDecision(b *testing.B) {
 	}
 	r := m.Bind(s, true)
 	ip := netip.MustParseAddr("192.0.2.1")
-	d := s.Evaluate(&policy.Request{IP: ip, Path: "/"})
+	d := s.Evaluate("a", &policy.Request{IP: ip})
 	d.Country, _ = util.PackCountry("DE")
 	b.ReportAllocs()
 	for b.Loop() {

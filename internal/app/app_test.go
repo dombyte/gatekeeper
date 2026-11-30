@@ -32,7 +32,7 @@ func freePort(t *testing.T) string {
 }
 
 // setup writes a configuration with an admin list, a GeoIP country database and two
-// routes, and returns the main file.
+// policies, and returns the main file.
 func setup(t *testing.T, public, admin string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -49,15 +49,11 @@ geoip: {country: %s}
 sources: [{path: policies}]
 `, public, admin, filepath.Join(dir, "cache"), geo),
 		"admins.txt": "192.0.2.10\n",
-		"policies/routes.yaml": `lists:
+		"policies/policies.yaml": `lists:
   admins: [{file: ../admins.txt}]
-routes:
-  - name: admin
-    host: admin.test
-    rules: [{name: admins, allow: {list: admins}}]
-  - name: open
-    host: "*"
-    rules: [{name: de, allow: {country: [DE]}}]
+policies:
+  admin: [{name: admins, allow: {list: admins}}]
+  open: [{name: de, allow: {country: [DE]}}]
 `,
 	}
 	for name, content := range files {
@@ -80,14 +76,11 @@ func newApp(t *testing.T, path string) *App {
 	return a
 }
 
-// verify sends a forwarded request through the public handler.
-func verify(a *App, ip, host string) int {
-	r := httptest.NewRequest(http.MethodGet, "/verify", http.NoBody)
+// verify sends a forwarded request for policy name through the public handler.
+func verify(a *App, ip, name string) int {
+	r := httptest.NewRequest(http.MethodGet, "/verify/"+name, http.NoBody)
 	r.RemoteAddr = "127.0.0.1:1234"
 	r.Header.Set("X-Forwarded-For", ip)
-	r.Header.Set("X-Forwarded-Host", host)
-	r.Header.Set("X-Forwarded-Uri", "/")
-	r.Header.Set("X-Forwarded-Method", "GET")
 	w := httptest.NewRecorder()
 	a.public.Handler.ServeHTTP(w, r)
 	return w.Code
@@ -96,16 +89,16 @@ func verify(a *App, ip, host string) int {
 func TestApp_StartupAndVerify(t *testing.T) {
 	t.Parallel()
 	a := newApp(t, setup(t, "127.0.0.1:0", "127.0.0.1:0"))
-	assert.Equal(t, http.StatusOK, verify(a, "192.0.2.10", "admin.test"))
-	assert.Equal(t, http.StatusForbidden, verify(a, "192.0.2.11", "admin.test"))
-	assert.Equal(t, http.StatusOK, verify(a, "192.0.2.11", "other.test"))
-	assert.Equal(t, http.StatusForbidden, verify(a, "198.51.100.1", "other.test"))
+	assert.Equal(t, http.StatusOK, verify(a, "192.0.2.10", "admin"))
+	assert.Equal(t, http.StatusForbidden, verify(a, "192.0.2.11", "admin"))
+	assert.Equal(t, http.StatusOK, verify(a, "192.0.2.11", "open"))
+	assert.Equal(t, http.StatusForbidden, verify(a, "198.51.100.1", "open"))
 
 	raw, err := json.Marshal(a.DebugState())
 	require.NoError(t, err)
 	var d debugState
 	require.NoError(t, json.Unmarshal(raw, &d))
-	assert.Len(t, d.Routes, 2)
+	assert.Len(t, d.Policies, 2)
 	assert.Len(t, d.Files, 2)
 	assert.Equal(t, "admins", d.Lists[0].Name)
 	assert.Equal(t, 1, d.Lists[0].Entries4)
@@ -121,8 +114,8 @@ func TestApp_ReloadKeepsStateOnError(t *testing.T) {
 	ctx := context.Background()
 	before := a.Current()
 
-	routes := filepath.Join(filepath.Dir(path), "policies", "routes.yaml")
-	require.NoError(t, os.WriteFile(routes, []byte("routes: [{name: x, rules: [{allow: {list: nope}}]}]\n"), 0o600))
+	policies := filepath.Join(filepath.Dir(path), "policies", "policies.yaml")
+	require.NoError(t, os.WriteFile(policies, []byte("policies: {x: [{allow: {list: nope}}]}\n"), 0o600))
 	require.Error(t, a.reload(ctx, "config", true))
 	assert.Same(t, before, a.Current(), "a failed reload keeps the state")
 	assert.False(t, a.DebugState().(*debugState).LastReload.OK)
@@ -131,17 +124,17 @@ func TestApp_ReloadKeepsStateOnError(t *testing.T) {
 	require.NoError(t, os.WriteFile(admins, []byte("not an ip\n"), 0o600))
 	require.NoError(t, os.Chtimes(admins, time.Now(), time.Now().Add(time.Hour)))
 	require.Error(t, a.reload(ctx, "list", false), "a broken list fails the reload")
-	assert.Equal(t, http.StatusOK, verify(a, "192.0.2.10", "admin.test"))
+	assert.Equal(t, http.StatusOK, verify(a, "192.0.2.10", "admin"))
 
 	require.NoError(t, os.WriteFile(admins, []byte("192.0.2.11\n"), 0o600))
 	require.NoError(t, os.Chtimes(admins, time.Now(), time.Now().Add(2*time.Hour)))
-	require.NoError(t, os.WriteFile(routes, []byte(`lists: {admins: [{file: ../admins.txt}]}
-routes: [{name: admin, host: admin.test, rules: [{allow: {list: admins}}]}]
+	require.NoError(t, os.WriteFile(policies, []byte(`lists: {admins: [{file: ../admins.txt}]}
+policies: {admin: [{allow: {list: admins}}]}
 `), 0o600))
 	require.NoError(t, a.reload(ctx, "config", true))
-	assert.Equal(t, http.StatusForbidden, verify(a, "192.0.2.10", "admin.test"))
-	assert.Equal(t, http.StatusOK, verify(a, "192.0.2.11", "admin.test"))
-	assert.Equal(t, http.StatusForbidden, verify(a, "192.0.2.11", "other.test"), "no route")
+	assert.Equal(t, http.StatusForbidden, verify(a, "192.0.2.10", "admin"))
+	assert.Equal(t, http.StatusOK, verify(a, "192.0.2.11", "admin"))
+	assert.Equal(t, http.StatusForbidden, verify(a, "192.0.2.11", "open"), "policy removed")
 }
 
 func TestApp_RunReloadAndShutdown(t *testing.T) {
@@ -201,20 +194,24 @@ func TestValidateAndCheck(t *testing.T) {
 	path := setup(t, "127.0.0.1:0", "127.0.0.1:0")
 	r, err := Validate(options(path, io.Discard))
 	require.NoError(t, err)
-	assert.Len(t, r.Policy.Routes(), 2)
+	assert.Len(t, r.Policy.Policies(), 2)
 	assert.Equal(t, 1, r.Lists["admins"].Table.Size())
 	assert.Len(t, r.GeoIP, 1)
 
 	out, err := Check(context.Background(), options(path, io.Discard),
-		&api.CheckRequest{IP: "192.0.2.11", Host: "other.test"})
+		&api.CheckRequest{IP: "192.0.2.11", Policy: "open"})
 	require.NoError(t, err)
 	assert.Equal(t, api.CheckResponse{
-		Allowed: true, Reason: "rule", Route: "open", Rule: "de",
+		Allowed: true, Reason: "rule", Policy: "open", Rule: "de",
 		Geo: out.Geo,
 	}, out)
 	assert.Equal(t, "DE", out.Geo.Country)
-	_, err = Check(context.Background(), options(path, io.Discard), &api.CheckRequest{IP: "x"})
+	_, err = Check(context.Background(), options(path, io.Discard),
+		&api.CheckRequest{IP: "x", Policy: "open"})
 	require.Error(t, err)
+	_, err = Check(context.Background(), options(path, io.Discard),
+		&api.CheckRequest{IP: "192.0.2.11"})
+	require.ErrorContains(t, err, "policy: required")
 }
 
 func TestHealthcheck_Down(t *testing.T) {

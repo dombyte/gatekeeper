@@ -1,32 +1,47 @@
-# Traefik routers: /open/ without auth, /app/ with gatekeeper (README "Traefik").
+# Traefik routers (README "Traefik"): each router names its gatekeeper policy in the
+# forwardAuth address. A catch-all router with the lowest priority denies every host
+# and path that has no router of its own.
 #
-# The entrypoint trusts the test client's forwarded headers (it plays the CDN), as behind
-# a CDN: strip-forwarded removes the client's X-Forwarded-Host/-Uri/-Method, so
-# forwardAuth sets the real ones (README "Behind a CDN or load balancer").
+# trustForwardHeader passes the test client's X-Forwarded-For (it plays the edge or a
+# CDN); the entrypoint trusts it (traefik.yaml). Nothing else the client sends can move
+# the decision: the policy is in the address, not in a header.
 #
 # The /open/ router exists only to measure the proxy without gatekeeper. Do not copy it:
-# a router without the middleware on the same host is a way around it (/open/..%2fapp/).
+# a router without the middleware on the same host is a way around it.
 http:
   middlewares:
-    strip-forwarded:
-      headers:
-        customRequestHeaders:
-          X-Forwarded-Host: ""
-          X-Forwarded-Uri: ""
-          X-Forwarded-Method: ""
-    gatekeeper:
+    gk-app:
       forwardAuth:
-        address: http://gatekeeper:8080/verify
+        address: http://gatekeeper:8080/verify/app
+        trustForwardHeader: true
+    gk-app-admin:
+      forwardAuth:
+        address: http://gatekeeper:8080/verify/app-admin
+        trustForwardHeader: true
+    gk-deny-all:
+      forwardAuth:
+        address: http://gatekeeper:8080/verify/deny-all
         trustForwardHeader: true
   routers:
     open:
       entryPoints: [web]
-      rule: PathPrefix(`/open/`)
+      rule: Host(`app.test`) && PathPrefix(`/open/`)
       service: backend
     app:
       entryPoints: [web]
-      rule: PathPrefix(`/app/`)
-      middlewares: [strip-forwarded, gatekeeper]
+      rule: Host(`app.test`) && PathPrefix(`/app/`)
+      middlewares: [gk-app]
+      service: backend
+    app-admin:
+      entryPoints: [web]
+      rule: Host(`app.test`) && PathPrefix(`/app/admin/`)
+      middlewares: [gk-app-admin]
+      service: backend
+    catch-all:
+      entryPoints: [web]
+      rule: PathPrefix(`/`)
+      priority: 1
+      middlewares: [gk-deny-all]
       service: backend
   services:
     backend:

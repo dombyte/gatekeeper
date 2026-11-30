@@ -19,9 +19,8 @@ func writeConfig(t *testing.T) string {
 	require.NoError(t, os.WriteFile(path, []byte(`version: 1
 trusted_proxies: [127.0.0.1]
 lists: {admins: [{file: admins.txt}]}
-routes:
-  - name: admin
-    rules: [{name: admins, allow: {list: admins}}]
+policies:
+  admin: [{name: admins, allow: {list: admins}}]
 `), 0o600))
 	return path
 }
@@ -69,9 +68,8 @@ func TestRun_ValidateRedactsURLs(t *testing.T) {
 trusted_proxies: [127.0.0.1]
 lists:
   feed: [{url: "https://user:pass@feed.example/drop.txt?token=secret"}]
-routes:
-  - name: r
-    rules: [{deny: {list: feed}}]
+policies:
+  r: [{deny: {list: feed}}]
 `), 0o600))
 	code, out, _ := execute(t, "validate", "-c", path)
 	assert.Equal(t, exitOK, code)
@@ -83,20 +81,25 @@ routes:
 func TestRun_Check(t *testing.T) {
 	t.Parallel()
 	path := writeConfig(t)
-	code, out, _ := execute(t, "check", "-c", path, "--ip", "192.0.2.1", "--header", "X-A=b")
+	code, out, _ := execute(t, "check", "-c", path, "--policy", "admin", "--ip", "192.0.2.1",
+		"--header", "X-A=b")
 	assert.Equal(t, exitOK, code)
 	assert.Contains(t, out, `"allowed": true`)
 
-	code, out, _ = execute(t, "check", "-c", path, "--ip", "192.0.2.2")
+	code, out, _ = execute(t, "check", "-c", path, "--policy", "admin", "--ip", "192.0.2.2")
 	assert.Equal(t, exitDenied, code)
 	assert.Contains(t, out, `"reason": "default_deny"`)
 
-	code, _, errOut := execute(t, "check", "-c", path, "--ip", "192.0.2.2", "--header", "bad")
+	code, _, errOut := execute(t, "check", "-c", path, "--policy", "admin", "--ip", "192.0.2.2",
+		"--header", "bad")
 	assert.Equal(t, exitError, code)
 	assert.Contains(t, errOut, "expected Name=value")
 
-	code, _, _ = execute(t, "check", "-c", path)
+	code, _, _ = execute(t, "check", "-c", path, "--policy", "admin")
 	assert.Equal(t, exitError, code, "--ip is required")
+	code, _, errOut = execute(t, "check", "-c", path, "--ip", "192.0.2.1")
+	assert.Equal(t, exitError, code, "--policy is required")
+	assert.Contains(t, errOut, `"policy" not set`)
 }
 
 func TestRun_BadLogFormat(t *testing.T) {

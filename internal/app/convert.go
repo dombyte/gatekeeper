@@ -61,16 +61,9 @@ func proxyTable(cfg *config.Config) *bart.Lite {
 	return t
 }
 
-// requestSettings returns the forwarded header names in canonical form.
-func requestSettings(cfg *config.Config) api.RequestSettings {
-	r := cfg.Request
-	return api.RequestSettings{
-		ClientIPHeader: http.CanonicalHeaderKey(r.ClientIPHeader),
-		HostHeader:     http.CanonicalHeaderKey(r.HostHeader),
-		URIHeader:      http.CanonicalHeaderKey(r.URIHeader),
-		MethodHeader:   http.CanonicalHeaderKey(r.MethodHeader),
-		LowercasePaths: r.LowercasePaths,
-	}
+// clientIPHeader returns the client IP header name in canonical form.
+func clientIPHeader(cfg *config.Config) string {
+	return http.CanonicalHeaderKey(cfg.Request.ClientIPHeader)
 }
 
 // ipMode maps log.ip.

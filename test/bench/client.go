@@ -16,7 +16,7 @@ import (
 type Mode int
 
 const (
-	// ModeVerify sends the request to /verify with the X-Forwarded-* headers, as a reverse
+	// ModeVerify sends the request to /verify/<policy> with X-Forwarded-For, as a reverse
 	// proxy's forward-auth call does.
 	ModeVerify Mode = iota
 	// ModeOriginal sends the original request (to a reverse proxy), with the client IP in
@@ -25,7 +25,7 @@ const (
 )
 
 // encode builds the raw HTTP/1.1 request once; the load loop only writes bytes.
-func encode(r Request, mode Mode, path string) []byte {
+func encode(r Request, mode Mode) []byte {
 	var b bytes.Buffer
 	keys := make([]string, 0, len(r.Headers))
 	for k := range r.Headers {
@@ -34,9 +34,8 @@ func encode(r Request, mode Mode, path string) []byte {
 	sort.Strings(keys)
 	switch mode {
 	case ModeVerify:
-		fmt.Fprintf(&b, "GET %s HTTP/1.1\r\nHost: gatekeeper:8080\r\n", path)
-		fmt.Fprintf(&b, "X-Forwarded-For: %s\r\nX-Forwarded-Host: %s\r\n", r.IP, r.Host)
-		fmt.Fprintf(&b, "X-Forwarded-Uri: %s\r\nX-Forwarded-Method: %s\r\n", r.Path, r.Method)
+		fmt.Fprintf(&b, "GET /verify/%s HTTP/1.1\r\nHost: gatekeeper:8080\r\n", r.Policy)
+		fmt.Fprintf(&b, "X-Forwarded-For: %s\r\n", r.IP)
 	case ModeOriginal:
 		fmt.Fprintf(&b, "%s %s HTTP/1.1\r\nHost: %s\r\n", r.Method, r.Path, r.Host)
 		fmt.Fprintf(&b, "X-Forwarded-For: %s\r\n", r.IP)
