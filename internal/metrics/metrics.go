@@ -27,14 +27,14 @@ var ErrMissingDependency = errors.New("metrics: missing dependency")
 
 // Sizes of the label value sets of the pre-bound request counters.
 const (
-	numEndpoints  = 3
+	numEndpoints  = 2
 	numDecisions  = 2
 	numIPVersions = 3
 )
 
 // Label values; the position is the index of the pre-bound counters.
 func endpointLabels() [numEndpoints]string {
-	return [...]string{"verify", "verify_route", "check"}
+	return [...]string{"verify", "check"}
 }
 
 func decisionLabels() [numDecisions]string { return [...]string{"deny", "allow"} }
@@ -53,23 +53,23 @@ type BuildInfo struct {
 
 // Metrics owns the registry and the metric vectors.
 type Metrics struct {
-	reg         *prometheus.Registry
-	clock       util.Clock
-	start       time.Time
-	requestVec  *prometheus.CounterVec
-	requests    [numEndpoints][numDecisions][policy.ReasonCount][numIPVersions]lazyCounter
-	durations   [numEndpoints]prometheus.Observer
-	routeVec    *prometheus.CounterVec
-	ruleVec     *prometheus.CounterVec
-	countries   *countryCounters
-	lazyMu      sync.Mutex
-	reloads     *prometheus.CounterVec
-	lastReload  prometheus.Gauge
-	lastOK      prometheus.Gauge
-	restart     prometheus.Gauge
-	state       atomic.Pointer[State]
-	boundRoutes map[[2]string]bool
-	boundRules  map[[3]string]bool
+	reg           *prometheus.Registry
+	clock         util.Clock
+	start         time.Time
+	requestVec    *prometheus.CounterVec
+	requests      [numEndpoints][numDecisions][policy.ReasonCount][numIPVersions]lazyCounter
+	durations     [numEndpoints]prometheus.Observer
+	policyVec     *prometheus.CounterVec
+	ruleVec       *prometheus.CounterVec
+	countries     *countryCounters
+	lazyMu        sync.Mutex
+	reloads       *prometheus.CounterVec
+	lastReload    prometheus.Gauge
+	lastOK        prometheus.Gauge
+	restart       prometheus.Gauge
+	state         atomic.Pointer[State]
+	boundPolicies map[[2]string]bool
+	boundRules    map[[3]string]bool
 }
 
 // New registers all metrics on a new registry.
@@ -79,7 +79,7 @@ func New(b BuildInfo, clock util.Clock) (*Metrics, error) {
 	}
 	m := &Metrics{
 		reg: prometheus.NewRegistry(), clock: clock, start: clock.Now(),
-		boundRoutes: map[[2]string]bool{}, boundRules: map[[3]string]bool{},
+		boundPolicies: map[[2]string]bool{}, boundRules: map[[3]string]bool{},
 	}
 	m.state.Store(&State{})
 	cs := []prometheus.Collector{
@@ -140,17 +140,17 @@ func (m *Metrics) requestMetrics() []prometheus.Collector {
 		Namespace: namespace, Name: "request_duration_seconds",
 		Help: "Time to handle a decision request.", Buckets: requestDurationBuckets(),
 	}, []string{"endpoint"})
-	m.routeVec = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Namespace: namespace, Name: "route_requests_total", Help: "Decisions per route.",
-	}, []string{"route", "decision"})
+	m.policyVec = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: "policy_requests_total", Help: "Decisions per policy.",
+	}, []string{"policy", "decision"})
 	m.ruleVec = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace, Name: "rule_matches_total", Help: "Decisions per rule.",
-	}, []string{"route", "rule", "action"})
+	}, []string{"policy", "rule", "action"})
 	m.countries = newCountryCounters()
 	for e, endpoint := range endpointLabels() {
 		m.durations[e] = duration.WithLabelValues(endpoint)
 	}
-	return []prometheus.Collector{m.requestVec, duration, m.routeVec, m.ruleVec, m.countries.vec}
+	return []prometheus.Collector{m.requestVec, duration, m.policyVec, m.ruleVec, m.countries.vec}
 }
 
 // reloadMetrics creates the reload counter and gauges.

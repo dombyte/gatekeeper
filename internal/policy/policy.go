@@ -1,8 +1,7 @@
-// Package policy compiles the routes, rules and conditions of the configuration into an
+// Package policy compiles the policies, rules and conditions of the configuration into an
 // immutable Snapshot and evaluates requests against it. Evaluate is the hot path of
-// gatekeeper: it selects a route through an index, checks the route's rules top to
-// bottom (the first match decides, nothing matched denies) and neither allocates nor
-// locks.
+// gatekeeper: it looks up the named policy, checks its rules top to bottom (the first
+// match decides, nothing matched denies) and neither allocates nor locks.
 package policy
 
 import (
@@ -37,8 +36,7 @@ type Reason uint8
 const (
 	ReasonRule Reason = iota
 	ReasonDefaultDeny
-	ReasonNoRoute
-	ReasonUnknownRoute
+	ReasonUnknownPolicy
 	ReasonUntrustedPeer
 	ReasonBadRequest
 	ReasonInternalError
@@ -55,10 +53,8 @@ func (r Reason) String() string {
 		return "rule"
 	case ReasonDefaultDeny:
 		return "default_deny"
-	case ReasonNoRoute:
-		return "no_route"
-	case ReasonUnknownRoute:
-		return "unknown_route"
+	case ReasonUnknownPolicy:
+		return "unknown_policy"
 	case ReasonUntrustedPeer:
 		return "untrusted_peer"
 	case ReasonBadRequest:
@@ -68,45 +64,40 @@ func (r Reason) String() string {
 	}
 }
 
-// Request is a normalised request: unmapped client IP, lowercase host without port,
-// clean path without query, uppercase method.
+// Request is what a decision is made from: the unmapped client IP and the headers of
+// the original request.
 type Request struct {
-	IP     netip.Addr
-	Host   string
-	Path   string
-	Method string
+	IP netip.Addr
 	// Header holds the headers of the original request (canonical keys).
 	Header http.Header
 }
 
-// Decision is the result of an evaluation. Route and Rule point into the snapshot and
+// Decision is the result of an evaluation. Policy and Rule point into the snapshot and
 // are nil when there is none.
 type Decision struct {
 	Allowed bool
 	Reason  Reason
-	Route   *Route
+	Policy  *Policy
 	Rule    *Rule
 	// Country is the packed country of the client IP (util.PackCountry), 0 when unknown
 	// or no country database is configured.
 	Country uint16
 }
 
-// Route is a compiled route.
-type Route struct {
-	// Name is the route name.
+// Policy is a compiled, callable policy.
+type Policy struct {
+	// Name is the policy name, as in /verify/<name>.
 	Name string
-	// Index numbers the routes of a snapshot from 0, in configuration order.
+	// Index numbers the policies of a snapshot from 0, in name order.
 	Index int
-	// Hosts and Paths are the normalised host patterns and path prefixes.
-	Hosts, Paths []string
 	// Rules are the flattened rules, in evaluation order.
 	Rules []Rule
 }
 
 // Rule is a compiled rule.
 type Rule struct {
-	// Name is the rule's name, or its position (#1); rules from a policy are prefixed
-	// with the policy name (baseline/blocklist, baseline#2).
+	// Name is the rule's name, or its position (#1); rules inserted from a used policy
+	// are prefixed with that policy's name (baseline/blocklist, baseline#2).
 	Name string
 	// Action is what the rule does when its condition matches.
 	Action Action
@@ -128,44 +119,34 @@ type GeoLookup interface {
 
 // Snapshot is a compiled, immutable policy. It is safe for concurrent use.
 type Snapshot struct {
-	routes []*Route
-	byName map[string]*Route
-	index  routeIndex
-	geo    GeoLookup
-	rules  int
+	policies []*Policy
+	byName   map[string]*Policy
+	geo      GeoLookup
+	rules    int
 }
 
-// Routes returns the routes in configuration order. Do not modify them.
-func (s *Snapshot) Routes() []*Route { return s.routes }
+// Policies returns the policies in name order. Do not modify them.
+func (s *Snapshot) Policies() []*Policy { return s.policies }
 
-// RuleCount returns the number of flattened rules of all routes.
+// RuleCount returns the number of flattened rules of all policies.
 func (s *Snapshot) RuleCount() int { return s.rules }
 
-// Evaluate selects the route of r by host and path and decides by its rules.
-func (s *Snapshot) Evaluate(r *Request) Decision {
-	return s.decide(s.index.find(r.Host, r.Path), r, ReasonNoRoute)
-}
-
-// EvaluateRoute decides r by the rules of the named route, without host and path
-// selection.
-func (s *Snapshot) EvaluateRoute(name string, r *Request) Decision {
-	return s.decide(s.byName[name], r, ReasonUnknownRoute)
-}
-
-// decide checks the rules of rt (nil: deny with missing) and adds the country.
-func (s *Snapshot) decide(rt *Route, r *Request, missing Reason) Decision {
+// Evaluate decides r by the rules of the named policy; an unknown policy is a deny with
+// ReasonUnknownPolicy. The country of the client IP is added when it is known.
+func (s *Snapshot) Evaluate(policy string, r *Request) Decision {
+	p := s.byName[policy]
 	// The fields are copied: an interface call on geo leaks the context's contents, and a
 	// pointer to r there would move every caller's request to the heap.
-	c := evalCtx{ip: r.IP, path: r.Path, method: r.Method, header: r.Header, geo: s.geo}
-	d := Decision{Reason: missing}
-	if rt != nil {
-		d = Decision{Reason: ReasonDefaultDeny, Route: rt}
-		for i := range rt.Rules {
-			rule := &rt.Rules[i]
+	c := evalCtx{ip: r.IP, header: r.Header, geo: s.geo}
+	d := Decision{Reason: ReasonUnknownPolicy}
+	if p != nil {
+		d = Decision{Reason: ReasonDefaultDeny, Policy: p}
+		for i := range p.Rules {
+			rule := &p.Rules[i]
 			if rule.cond.match(&c) {
 				d = Decision{
 					Allowed: rule.Action == ActionAllow, Reason: ReasonRule,
-					Route: rt, Rule: rule,
+					Policy: p, Rule: rule,
 				}
 				break
 			}
@@ -180,8 +161,6 @@ func (s *Snapshot) decide(rt *Route, r *Request, missing Reason) Decision {
 // evalCtx carries one evaluation; GeoIP values are looked up at most once.
 type evalCtx struct {
 	ip         netip.Addr
-	path       string
-	method     string
 	header     http.Header
 	geo        GeoLookup
 	looked     uint8

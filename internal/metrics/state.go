@@ -8,9 +8,9 @@ import (
 
 // State is the runtime state exported at scrape time; it is replaced as a whole.
 type State struct {
-	Routes, Rules, Policies int
-	Lists                   []ListState
-	GeoIP                   []GeoState
+	Rules, Policies int
+	Lists           []ListState
+	GeoIP           []GeoState
 }
 
 // ListState describes one list.
@@ -49,8 +49,7 @@ func descs() map[string]*prometheus.Desc {
 		return prometheus.NewDesc(prometheus.BuildFQName(namespace, "", name), help, labels, nil)
 	}
 	return map[string]*prometheus.Desc{
-		"routes":   d("routes", "Configured routes."),
-		"rules":    d("rules", "Rules of all routes after expanding policies."),
+		"rules":    d("rules", "Rules of all policies after inserting used policies."),
 		"policies": d("policies", "Configured policies."),
 		"lists":    d("lists", "Configured IP lists."),
 		"entries":  d("list_entries", "Prefixes per list after merging.", "list", "family"),
@@ -83,7 +82,6 @@ func (c *stateCollector) Collect(ch chan<- prometheus.Metric) {
 		}
 		ch <- m
 	}
-	emit(d["routes"], prometheus.GaugeValue, float64(s.Routes))
 	emit(d["rules"], prometheus.GaugeValue, float64(s.Rules))
 	emit(d["policies"], prometheus.GaugeValue, float64(s.Policies))
 	emit(d["lists"], prometheus.GaugeValue, float64(len(s.Lists)))

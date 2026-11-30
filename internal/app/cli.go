@@ -93,11 +93,11 @@ func Check(ctx context.Context, opts Options, in *api.CheckRequest) (api.CheckRe
 	if err != nil {
 		return api.CheckResponse{}, err
 	}
-	req, err := api.CheckRequestFor(in, cfg.Request.LowercasePaths)
+	req, err := api.CheckRequestFor(in)
 	if err != nil {
 		return api.CheckResponse{}, err
 	}
-	return api.Evaluate(r.Policy, req, in.Route), nil
+	return api.Evaluate(r.Policy, req, in.Policy), nil
 }
 
 // build loads lists and GeoIP and compiles the policy of cfg once.

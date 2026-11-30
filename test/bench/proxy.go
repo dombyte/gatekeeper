@@ -81,7 +81,7 @@ func runProxy(args []string) error {
 	direct := encode(Request{
 		IP: "203.0.113.7", Host: "app.test", Path: "/index.html",
 		Method: "GET",
-	}, ModeOriginal, "")
+	}, ModeOriginal)
 	if err := run("none", "backend direct", *backend, direct, 200); err != nil {
 		return err
 	}
@@ -91,7 +91,7 @@ func runProxy(args []string) error {
 			req := encode(Request{
 				IP: k.ip, Host: "app.test", Path: k.path, Method: "GET",
 				Headers: browserHeaders(),
-			}, ModeOriginal, "")
+			}, ModeOriginal)
 			if err := run(name, k.name, addr, req, k.expect); err != nil {
 				return err
 			}

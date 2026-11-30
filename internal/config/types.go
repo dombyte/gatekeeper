@@ -12,7 +12,7 @@ import (
 const Version = 1
 
 // Config is the complete, validated configuration. Lists and policies are sorted by
-// name, routes keep the order of the files they come from.
+// name.
 type Config struct {
 	// Version is the format version (always 1).
 	Version int
@@ -26,7 +26,7 @@ type Config struct {
 	CacheDir string
 	// TrustedProxies are the peers allowed to ask for decisions.
 	TrustedProxies []netip.Prefix
-	// Request names the forwarded headers.
+	// Request names the client IP header.
 	Request Request
 	// Response sets the status codes.
 	Response Response
@@ -36,8 +36,6 @@ type Config struct {
 	Lists []List
 	// Policies are the named rule blocks of all files.
 	Policies []Policy
-	// Routes are the routes of all files.
-	Routes []Route
 	// Files are all configuration files read, the main file first.
 	Files []string
 	// SourceDirs are the directories listed in sources.
@@ -77,14 +75,9 @@ type Rotate struct {
 	Compression string `yaml:"compression"`
 }
 
-// Request names the headers that carry the original request.
+// Request names the header that carries the client address of the original request.
 type Request struct {
 	ClientIPHeader string `yaml:"client_ip_header"`
-	HostHeader     string `yaml:"host_header"`
-	URIHeader      string `yaml:"uri_header"`
-	MethodHeader   string `yaml:"method_header"`
-	// LowercasePaths lowercases the path before matching, for case-insensitive backends.
-	LowercasePaths bool `yaml:"lowercase_paths"`
 }
 
 // Response sets the status codes of decisions.
@@ -100,7 +93,7 @@ type GeoIP struct {
 	ASN     string `yaml:"asn"`
 }
 
-// Source is a file or directory with lists, policies and routes.
+// Source is a file or directory with lists and policies.
 type Source struct {
 	Path string `yaml:"path"`
 }
@@ -125,7 +118,8 @@ type ListSource struct {
 	Headers map[string]string `yaml:"headers"`
 }
 
-// Policy is a named, reusable block of rules.
+// Policy is a named list of rules. The reverse proxy asks for a decision by a policy's
+// name (/verify/<name>); `use` inserts its rules into another policy.
 type Policy struct {
 	// Name is the policy name.
 	Name string
@@ -133,16 +127,6 @@ type Policy struct {
 	File string
 	// Rules are the policy's rules in order.
 	Rules []Rule
-}
-
-// Route selects the rules for requests by host and path.
-type Route struct {
-	Name  string     `yaml:"name"`
-	Host  StringList `yaml:"host"`
-	Path  StringList `yaml:"path"`
-	Rules []Rule     `yaml:"rules"`
-	// File is the configuration file that defines the route.
-	File string `yaml:"-"`
 }
 
 // Rule is one rule: exactly one of Allow, Deny and Use is set.
@@ -156,21 +140,17 @@ type Rule struct {
 // Condition is `always` or a map of matchers that must all match.
 type Condition struct {
 	// Always is set by the scalar `always`.
-	Always    bool                   `yaml:"-"`
-	All       []Condition            `yaml:"all"`
-	Any       []Condition            `yaml:"any"`
-	Not       *Condition             `yaml:"not"`
-	List      StringList             `yaml:"list"`
-	CIDR      StringList             `yaml:"cidr"`
-	Country   StringList             `yaml:"country"`
-	Region    StringList             `yaml:"region"`
-	City      StringList             `yaml:"city"`
-	ASN       Uint32List             `yaml:"asn"`
-	Method    StringList             `yaml:"method"`
-	Path      StringList             `yaml:"path"`
-	PathExact StringList             `yaml:"path_exact"`
-	PathRegex StringList             `yaml:"path_regex"`
-	Header    map[string]HeaderMatch `yaml:"header"`
+	Always  bool                   `yaml:"-"`
+	All     []Condition            `yaml:"all"`
+	Any     []Condition            `yaml:"any"`
+	Not     *Condition             `yaml:"not"`
+	List    StringList             `yaml:"list"`
+	CIDR    StringList             `yaml:"cidr"`
+	Country StringList             `yaml:"country"`
+	Region  StringList             `yaml:"region"`
+	City    StringList             `yaml:"city"`
+	ASN     Uint32List             `yaml:"asn"`
+	Header  map[string]HeaderMatch `yaml:"header"`
 }
 
 // HeaderMatch is `present`, `absent` or a map with exactly one of equals, prefix and

@@ -3,6 +3,7 @@ package policy
 import (
 	"fmt"
 	"math/rand/v2"
+	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -14,8 +15,8 @@ import (
 	"github.com/dombyte/gatekeeper/internal/config"
 )
 
-// benchSnapshot compiles 100 routes (exact and wildcard hosts, several paths each) with
-// a blocklist of 1 M random IPv4 /32 entries and an allow list.
+// benchSnapshot compiles 100 policies with a blocklist of 1 M random IPv4 /32 entries and
+// an allow list.
 func benchSnapshot(b *testing.B) *Snapshot {
 	b.Helper()
 	var sb strings.Builder
@@ -27,22 +28,13 @@ policies:
   baseline:
     - deny: {list: blocklist}
     - deny: {not: {country: [DE, AT, CH]}}
-routes:
 `)
 	for i := range 100 {
-		host := fmt.Sprintf("app%d.example.com", i)
-		if i%2 == 1 {
-			host = fmt.Sprintf("*.svc%d.example.com", i)
-		}
-		fmt.Fprintf(&sb, `  - name: r%d
-    host: "%s"
-    path: [/, /api, /admin/area%d]
-    rules:
-      - {allow: {list: admins, method: [GET, POST]}}
-      - use: baseline
-      - {allow: {path: [/api/public]}}
-      - {allow: {header: {X-Token: {equals: [secret-token-value]}}}}
-`, i, host, i)
+		fmt.Fprintf(&sb, `  r%d:
+    - {allow: {list: admins}}
+    - use: baseline
+    - {allow: {header: {X-Token: {equals: [secret-token-value]}}}}
+`, i)
 	}
 	dir := b.TempDir()
 	path := filepath.Join(dir, "config.yaml")
@@ -72,22 +64,21 @@ routes:
 
 func BenchmarkEvaluate(b *testing.B) {
 	snap := benchSnapshot(b)
-	cases := map[string]*Request{
-		"first rule": {IP: ipAdmin, Host: "app42.example.com", Path: "/api/x", Method: "GET"},
-		"wildcard, through policy": {
-			IP: ipOther, Host: "a.b.svc41.example.com", Path: "/api/public/x", Method: "GET",
-		},
-		"default deny": {
-			IP: ipOther, Host: "app10.example.com", Path: "/admin/area10/x",
-			Method: "PUT",
-		},
-		"no route": {IP: ipOther, Host: "nowhere.test", Path: "/", Method: "GET"},
+	token := http.Header{"X-Token": {"secret-token-value"}}
+	cases := map[string]struct {
+		route string
+		req   *Request
+	}{
+		"first rule":     {"r42", &Request{IP: ipAdmin}},
+		"through policy": {"r41", &Request{IP: ipOther, Header: token}},
+		"default deny":   {"r10", &Request{IP: ipOther}},
+		"unknown policy": {"nowhere", &Request{IP: ipOther}},
 	}
-	for name, r := range cases {
+	for name, c := range cases {
 		b.Run(name, func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				snap.Evaluate(r)
+				snap.Evaluate(c.route, c.req)
 			}
 		})
 	}
@@ -95,11 +86,11 @@ func BenchmarkEvaluate(b *testing.B) {
 
 func BenchmarkEvaluate_Parallel(b *testing.B) {
 	snap := benchSnapshot(b)
-	r := &Request{IP: ipOther, Host: "a.b.svc41.example.com", Path: "/api/public/x", Method: "GET"}
+	r := &Request{IP: ipOther, Header: http.Header{"X-Token": {"secret-token-value"}}}
 	b.ReportAllocs()
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
-			snap.Evaluate(r)
+			snap.Evaluate("r41", r)
 		}
 	})
 }

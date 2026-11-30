@@ -26,10 +26,6 @@ const (
 	kindCountry
 	kindLocation
 	kindASN
-	kindMethod
-	kindPath
-	kindPathExact
-	kindPathRegex
 	kindHeader
 )
 
@@ -49,7 +45,7 @@ type node struct {
 	tables   []*bart.Lite
 	bits     []uint64 // countries (by util.CountryIndex) or location IDs
 	numbers  []uint32 // sorted AS numbers
-	strs     []string
+	strs     []string // header values (equals, prefix)
 	regexes  []*regexp.Regexp
 	header   string // canonical header name
 	mode     uint8  // header match mode
@@ -66,10 +62,8 @@ func (n *node) match(c *evalCtx) bool {
 		return n.matchTables(c)
 	case kindCountry, kindLocation, kindASN:
 		return n.matchGeo(c)
-	case kindHeader:
-		return n.matchHeader(c)
 	default:
-		return n.matchRequest(c)
+		return n.matchHeader(c)
 	}
 }
 
@@ -118,25 +112,6 @@ func (n *node) matchGeo(c *evalCtx) bool {
 		asn, ok := c.asn()
 		_, found := slices.BinarySearch(n.numbers, asn)
 		return ok && found
-	}
-}
-
-// matchRequest checks method and path.
-func (n *node) matchRequest(c *evalCtx) bool {
-	switch n.kind {
-	case kindMethod:
-		return slices.Contains(n.strs, c.method)
-	case kindPath:
-		for _, p := range n.strs {
-			if hasPathPrefix(c.path, p) {
-				return true
-			}
-		}
-		return false
-	case kindPathExact:
-		return slices.Contains(n.strs, c.path)
-	default:
-		return matchAnyRegex(n.regexes, c.path)
 	}
 }
 
@@ -247,15 +222,6 @@ func matchAnyRegex(res []*regexp.Regexp, s string) bool {
 		}
 	}
 	return false
-}
-
-// hasPathPrefix reports whether prefix matches path on a segment boundary: /admin
-// matches /admin and /admin/x, not /administrator; / matches everything.
-func hasPathPrefix(path, prefix string) bool {
-	if !strings.HasPrefix(path, prefix) {
-		return false
-	}
-	return len(path) == len(prefix) || prefix == "/" || path[len(prefix)] == '/'
 }
 
 // constantTimeEqual compares a and b in time that depends only on their lengths.

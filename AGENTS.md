@@ -18,13 +18,16 @@ follow it; there is no external document to consult.
 
 gatekeeper is a **forward-auth decision service**: a reverse proxy (Traefik `forwardAuth`,
 nginx `auth_request`, Caddy `forward_auth`) asks it for every request whether the request
-may pass, and gatekeeper answers allow or deny from the client IP, GeoIP data, host, path,
-method and headers.
+may pass, and gatekeeper answers allow or deny from the client IP, GeoIP data and
+headers.
 
-- **Input:** one HTTP request per proxied request on `/verify` (or `/verify/<route>`),
-  carrying the original client IP, host, URI and method in forwarded headers.
-- **Decision:** the request selects one **route** by host and path; the route's **rules**
-  are checked top to bottom, the first matching rule decides; nothing matches → deny.
+- **Input:** one HTTP request per proxied request on `/verify/<policy>`: the proxy names
+  the **policy** for the location or router the request matched, and sends the client IP
+  in a forwarded header plus the headers of the original request.
+- **Decision:** the named policy's **rules** are checked top to bottom, the first matching
+  rule decides; nothing matches, or an unknown policy → deny. Host, path and method of the
+  original request are never read: which host and path use which policy is the proxy's
+  configuration.
 - **Data:** named **IP lists** (local files and remote URLs, refreshed on a schedule,
   stored in `bart.Lite`), optional **GeoIP** databases (Country, City, ASN; MaxMind DB
   files loaded into `bart.Table`).
@@ -38,9 +41,10 @@ method and headers.
   and admin), usually in a container next to the reverse proxy. Shipped as a multi-arch
   `scratch` image on ghcr.io and as release archives.
 - **Performance:** every proxied request is evaluated. A decision MUST NOT allocate or take
-  a lock (section 13). Measured (`docs/benchmarks`, Ryzen 7 9700X): 40–65 ns per
-  evaluation with 100 routes and a 1 M-entry list, about 200 ns for the whole `/verify`
-  handler, about 365 000 requests/s over HTTP/1.1 keep-alive with the server on 4 cores
+  a lock (section 13). Measured (Ryzen 7 9700X): 30–60 ns per evaluation with 100
+  policies and a 1 M-entry list, about 110 ns for the whole `/verify` handler (`go test
+  -bench`); `docs/benchmarks` (measured before host and path selection was removed):
+  about 365 000 requests/s over HTTP/1.1 keep-alive with the server on 4 cores
   (load generator on the other 4), 9 µs server CPU per request; throughput is bounded by
   net/http and the kernel, not by the policy, and the tail latency at high load by the
   garbage collector (net/http allocates per request).
@@ -96,9 +100,9 @@ scripts/bench.sh [--quick] [--no-proxy]      # full benchmark + charts → docs/
 go tool mockery                              # regenerate mocks (.mockery.yaml)
 make build                                   # ./gatekeeper with version info (ldflags)
 ./gatekeeper serve --config example/config.yaml
-./gatekeeper validate --config example/config.yaml          # check config, print routes
-./gatekeeper check --config example/config.yaml --ip 192.0.2.1 \
-    --host admin.example.com --path /admin [--method GET] [--header K=V] [--route admin]
+./gatekeeper validate --config example/config.yaml          # check config, print policies
+./gatekeeper check --config example/config.yaml --policy admin --ip 192.0.2.1 \
+    [--header K=V]
 ./gatekeeper healthcheck                     # GET /health of the admin listener (HEALTHCHECK)
 ./gatekeeper version                         # build info (also --version, -v)
 ```
@@ -147,14 +151,14 @@ internal/config/         main file + source files decoded strictly, ${VAR} expan
                          relative paths, defaults, validation with field paths, the
                          restart-only diff → read-only Config
 internal/policy/         compiles Config + list tables + GeoIP into an immutable Snapshot:
-                         route index, rules, matchers; Evaluate (the hot path)
+                         policies by name, rules, matchers; Evaluate (the hot path)
 internal/iplist/         list text parser, file and URL sources (size limit, conditional
                          GET, cache), table build (bart.Lite), refreshers for URL sources
 internal/geoip/          MaxMind DB files → bart.Table (country, city locations, ASN),
                          change-aware Loader; geoiptest writes small test databases
 internal/api/            State (what a request needs, swapped on reload), public and admin
-                         handlers: request normalisation, client IP from trusted proxies,
-                         /verify, /check, /debug/state, /reload, /health, /metrics;
+                         handlers: peer check, client IP from trusted proxies,
+                         /verify/{policy}, /check, /debug/state, /reload, /health, /metrics;
                          recovery, admin token, decision log, server settings
 internal/metrics/        Prometheus registry (owned, never the global one) and collectors
 internal/watch/          directory watcher: change detection by file identity, debounce
@@ -163,7 +167,7 @@ internal/util/           RequireAll/DependencyError, Clock, packed country codes
                          IP/CIDR parser; clocktest (fake clock)
 internal/<pkg>/mocks/    mockery output (never hand-edited)
 example/                 config.yaml (full reference, kept valid by a test), policies/
-                         (lists and routes), lists/ (sample list files)
+                         (lists and policies), lists/ (sample list files)
 scripts/pre-commit.sh    local checks (make check)
 scripts/bench.sh         full benchmark (micro, HTTP, proxies) and report (make bench-full)
 test/e2e/                end-to-end tests of the built binary (build tag e2e, make e2e)
@@ -227,7 +231,7 @@ Rules:
 
 gatekeeper has no database. What exists at runtime, and who writes it:
 
-- **State** (`*api.State`): the compiled policy (`*policy.Snapshot`: routes, rules,
+- **State** (`*api.State`): the compiled policy (`*policy.Snapshot`: policies, rules,
   matchers, list tables, GeoIP lookups), the trusted proxies, the forwarded header
   names, the status codes, the decision-log settings and the metrics recorder bound to
   this policy. Immutable once built. Held in one `atomic.Pointer` in `app`; **written
@@ -245,7 +249,7 @@ gatekeeper has no database. What exists at runtime, and who writes it:
   into memory (never mapped: an updater rewriting it in place would crash the process);
   the data is released after the build.
 - **Metrics**: counters are written by request handlers (bound per state, section 7);
-  the state gauges (lists, sources, GeoIP, routes) are a `metrics.State` replaced by the
+  the state gauges (lists, sources, GeoIP, policies) are a `metrics.State` replaced by the
   reloader and read at scrape time.
 - **Effective restart-only settings** (`server`, `admin`, `log` except `ip` and
   `decisions`): read once at startup; a reload compares against them and never changes
@@ -318,10 +322,9 @@ gatekeeper is a **long-running** process.
   directory whose `*.yaml`/`*.yml` are read in name order, not recursive). Template with
   every option: `example/config.yaml` and `example/policies/`. Main file keys: `version`,
   `server`, `admin`, `log`, `cache_dir`, `trusted_proxies`, `request`, `response`,
-  `geoip`, `sources`, `lists`, `policies`, `routes`. Source files: `lists`, `policies`,
-  `routes` only.
+  `geoip`, `sources`, `lists`, `policies`. Source files: `lists` and `policies` only.
 - Decoding is strict: unknown keys and type errors name file, path and line, e.g.
-  `policies/routes.yaml: routes[2].rules[0].allow.lisst: unknown key (line 14)`;
+  `policies/policies.yaml: policies.admin[0].allow.lisst: unknown key (line 14)`;
   validation errors name file and path. Durations are strings with a unit; sizes are
   strings with a unit (`64MiB`, `500KB`). A file over 16 MiB is refused. YAML anchors
   work; top-level keys starting with `x-` are free (a place for anchors).
@@ -332,23 +335,23 @@ gatekeeper is a **long-running** process.
 - Relative paths (`sources`, list `file`, `geoip`, `cache_dir`, `log.file`) resolve
   against the directory of the file that contains them.
 - Validation returns all problems at once, with field paths: `trusted_proxies` not empty
-  and valid CIDRs; names of lists, policies and routes unique across all files (a
+  and valid CIDRs; names of lists and policies unique across all files (a
   duplicate names both files) and `^[a-z0-9][a-z0-9._-]*$`; every `list` and `use`
-  reference exists; no `use` cycle (reported as `a → b → a`); every route has at least
-  one rule; no two routes share a host + path; every matcher has a non-empty value list
+  reference exists; no `use` cycle (reported as `a → b → a`); every policy has at
+  least one rule; every matcher has a non-empty value list
   and no empty value (an unset `${VAR:-}` in `equals` would otherwise match an empty
   header), and `header` is not an empty map (it would match every request); no key is
-  written with a null value (a bare `list:`, `host:` or `country: ~` would silently drop
+  written with a null value (a bare `list:`, `name:` or `country: ~` would silently drop
   the matcher or default the field — checked before `${VAR}` expansion, so a value from a
-  variable is handled by the expander, and a quoted `""` stays a value); route paths,
-  `path` and `path_exact` are in the form request paths are matched in (start with `/`,
-  no `?#*%\;`, no empty, `.` or `..` segment, no segment ending in a dot or a space, no
-  trailing slash in `path_exact`, lowercase with `request.lowercase_paths`), as any other
-  form would never match; no `header` matcher on `Host` (net/http keeps it out of the
-  header map; the host is matched by the route) or on a hop-by-hop / `Upgrade` header
+  variable is handled by the expander, and a quoted `""` stays a value); no `header`
+  matcher on `Host` (net/http keeps it out of the header map, and the auth request's
+  host names gatekeeper) or on a hop-by-hop / `Upgrade` header
   (the proxy strips those from the auth request, so the rule is dead); CIDRs in
   `trusted_proxies` and `cidr`
-  without host bits (`10.1.2.3/8` is a typo, not `10.0.0.0/8`);
+  without host bits (`10.1.2.3/8` is a typo, not `10.0.0.0/8`); the removed keys of the
+  host and path selection (`routes`, `request.host_header`/`uri_header`/
+  `method_header`/`lowercase_paths`, the `method`/`path`/`path_exact`/`path_regex`
+  matchers) are unknown keys, so an old configuration fails instead of losing rules;
   country codes are two uppercase letters, regions `CC-XXX`; regexes compile; `country`
   needs `geoip.country` or `geoip.city`, `region`/`city` need `geoip.city`, `asn` needs
   `geoip.asn`; `allow_status` 2xx and `deny_status` 4xx/5xx; URL sources are `https://`
@@ -360,7 +363,7 @@ gatekeeper is a **long-running** process.
   (`TestLoad_ExampleConfig`, which sets the variables the examples reference); every new
   option is added there in the same change.
 
-### Request handling (`/verify`, `/verify/{route}`)
+### Request handling (`/verify/{policy}`)
 1. **Peer check:** the TCP peer (`RemoteAddr`) must be in `trusted_proxies`, otherwise
    deny, reason `untrusted_peer` (the request did not come through the proxy).
 2. **Client IP:** the values of `request.client_ip_header` (all header lines, comma
@@ -369,60 +372,36 @@ gatekeeper is a **long-running** process.
    client, e.g. it saw only a CDN; a proxy's address is never decided as a client's).
    Missing or unparsable → deny, reason `bad_request`. IPv4-mapped IPv6 is unmapped,
    zones are refused.
-3. **Host** (`host_header`): lowercased, port and trailing dot removed; missing, invalid
-   or with an empty label (`.example.com`, `a..b`: it would select `*.example.com`) →
-   deny `bad_request` (not needed for `/verify/{route}`).
-4. **Path** (`uri_header`): query removed, percent-decoded once, path parameters removed
-   from every segment (`/admin;x=1/y` → `/admin/y`, as servlet containers route),
-   interior repeated slashes collapsed and a trailing slash removed (`path.Clean`).
-   Denied with `bad_request`, because a backend could read them differently: no leading
-   `/` (absolute URIs), a **leading `//`** or `/%2f…` (a network-path reference: a
-   URL-parsing backend reads the next segment as a host and serves the rest, while
-   `path.Clean` would collapse it to one slash), a raw `#`, a decoding error, invalid
-   UTF-8 (overlong `%c0%ae`), a
-   control character, a backslash, a percent-encoding left after one decoding (double
-   encoding, `%252e`, `%2561`), a `.` or `..` segment, also encoded (`%2e%2e`) or behind
-   a parameter (`..;x`): clients resolve dot segments before sending, a backend that
-   does not would route the raw path elsewhere; and a segment ending in a dot or a space
-   (`/admin./x`, `/admin%20/x`): Windows and IIS trim them. Paths stay case-sensitive unless `request.lowercase_paths` is set
-   (case-insensitive backends).
-5. **Method** (`method_header`): uppercased; missing → deny `bad_request`.
-- Host, URI and method header with more than one value → deny `bad_request` (the proxy
-  and the backend could each use another one); the client IP header may have several
-  lines (one list).
-6. **Evaluate** against the current snapshot; write the response; record metrics; log
-   per `log.decisions`.
-- `/verify` accepts every HTTP method (Traefik and Caddy send GET, nginx the original
-  method); the decision uses `method_header`, never the method of the auth request.
-- The public handler matches its three paths directly (a `ServeMux` allocates per
-  request); `/verify/` without a name and any other path is 404.
+3. **Evaluate** by the named policy of the current snapshot; an unknown name → deny,
+   reason `unknown_policy` (warning logged, name truncated to 64 bytes); write the
+   response; record metrics; log per `log.decisions`.
+- `/verify/{policy}` accepts every HTTP method (Traefik and Caddy send GET, nginx the
+  original method); the method plays no part in the decision.
+- Forwarded host, URI and method headers are not read: nothing the client can get
+  forwarded selects the rules. Policy names are case-sensitive.
+- The public handler matches its paths directly (a `ServeMux` allocates per request);
+  `/verify`, `/verify/` without a name, a name with a `/` and any other path are 404.
 - The header matcher sees the headers of the auth request, which the proxies copy from the
   original request.
-
-### Route selection
-- Host candidates from most to least specific: the exact host, each wildcard suffix from
-  the longest (`*.b.example.com`, then `*.example.com`), then `*`. `*.example.com`
-  matches any depth of subdomain, not `example.com` itself.
-- For the first host candidate that has a route whose path prefix matches (segment
-  boundary: `/admin` matches `/admin` and `/admin/x`, not `/administrator`), the longest
-  such prefix wins. Otherwise the next host candidate is tried.
-- No route → deny, reason `no_route`. `/verify/{route}` with an unknown name → deny,
-  reason `unknown_route` (warning logged).
-- Index: a map of exact hosts, a map of wildcard suffixes (looked up per parent domain of
-  the host), one bucket for `*`; per bucket the prefixes sorted longest first. Built once
-  per snapshot.
+- Paths are the proxy's job: its location or router matching decides the route, so the
+  path it matches must be the path the backend serves (README "Reverse proxy setup":
+  a deny catch-all, Traefik `encodedCharacters`). `test/proxy/run.sh` checks the
+  repository's setups for path tricks.
 
 ### Rules and conditions
-- A route's rules are flattened at compile time (`use` inserts the policy's rules, nested
-  policies too). Checked top to bottom; the first rule whose condition matches decides
+- Every policy is callable by its name (`/verify/<name>`); the names of its rules are not
+  (a name never contains `/`). A policy's rules are flattened at compile time (`use`
+  inserts the used policy's rules, nested ones too), once per policy that is compiled, so
+  a building block such as `baseline` is both callable and inserted wherever it is used;
+  a warning (unknown city) is reported once. Checked top to bottom; the first rule whose condition matches decides
   with its action. No match → deny, reason `default_deny`. There is no precedence.
 - Rule: exactly one of `allow`, `deny`, `use`; optional `name` (else its position after
-  flattening, `#1`, `#2`, …; a rule from a policy is shown as `policy/name` or
-  `policy#n`).
+  flattening, `#1`, `#2`, …; a rule inserted by `use` is shown as `used/name` or
+  `used#n`).
 - Condition: `always`, or a map; all keys must match (AND), list values match if any
   matches (OR). Combinators `all`, `any`, `not`. Matchers: `list`, `cidr`, `country`,
-  `region`, `city`, `asn`, `method`, `path` (segment prefix), `path_exact`, `path_regex`
-  (RE2), `header` (`present`, `absent`, `equals`, `prefix`, `regex`; `equals` compares in
+  `region`, `city`, `asn`, `header` (`present`, `absent`, `equals`, `prefix`, `regex`
+  (RE2); `equals` compares in
   constant time). Header names match ignoring case with `-` and `_` alike: CGI, PHP and
   WSGI backends read `X_Debug` as `X-Debug`, so a deny on one sees the other.
 - GeoIP values are looked up lazily, at most once per request and database, only when a
@@ -438,8 +417,8 @@ gatekeeper is a **long-running** process.
   evaluation context holds copies of the request fields, not a pointer to the request
   (escape analysis is field-insensitive: the GeoIP interface call would otherwise move
   every caller's request to the heap).
-- Within one condition the matchers run cheapest first: method and paths, headers,
-  lists and CIDRs, GeoIP, then `all`/`any`/`not`.
+- Within one condition the matchers run cheapest first: headers, lists and CIDRs, GeoIP,
+  then `all`/`any`/`not`.
 
 ### IP lists
 - Sources: `file` (path) or `url`, each with `max_size` (default 64MiB); URL sources also
@@ -493,8 +472,8 @@ gatekeeper is a **long-running** process.
 
 ### Endpoints
 Public listener (`server.listen`):
-- `/verify`, `/verify/{route}`: any method; `allow_status` with an empty body, or
-  `deny_status` with the body `Forbidden` (`text/plain`). No details about the route or
+- `/verify/{policy}`: any method; `allow_status` with an empty body, or
+  `deny_status` with the body `Forbidden` (`text/plain`). No details about the policy or
   rule in the response (proxies pass a deny response to the client).
 - `GET /health`: 200 `{"status":"ok"}` while serving, 503 during shutdown.
 
@@ -505,11 +484,11 @@ endpoint except `/health` answers only requests whose `Host` is an IP address,
 are refused, `http.CrossOriginProtection`):
 - `GET /health`: as above.
 - `GET /metrics`: Prometheus text format.
-- `POST /check`: JSON `{ip, host, path, method, headers, route}` (body ≤ 64 KiB,
-  unknown fields refused; path default `/`, method `GET`) →
-  `{allowed, reason, route, rule, geo: {country, region, city, asn}}`; the same
-  normalisation and evaluation as `/verify` without peer check; no decision log line.
-- `GET /debug/state`: configuration files, routes with their flattened rules, lists with
+- `POST /check`: JSON `{policy, ip, headers}` (body ≤ 64 KiB, unknown fields refused;
+  `policy` and `ip` required) → `{allowed, reason, policy, rule, geo: {country, region,
+  city, asn}}`; the same evaluation as `/verify/{policy}` without peer check; no decision
+  log line.
+- `GET /debug/state`: configuration files, policies with their flattened rules, lists with
   IPv4/IPv6 sizes (`Size4`/`Size6`, never by iterating) and per-source status (up,
   entries, last success, last error, error count), GeoIP databases (type, path, build
   date, networks), last reload (time, trigger, result, error), pending restart fields.
@@ -524,27 +503,27 @@ are refused, `http.CrossOriginProtection`):
 - Every condition that prevents a safe decision is a deny with `deny_status`, never a 5xx
   that a proxy might treat differently. A recovered panic is answered with
   `deny_status` and logged as an error with the stack.
-- Reasons (log field `reason`, metric label): `rule`, `default_deny`, `no_route`,
-  `unknown_route`, `untrusted_peer`, `bad_request`, `internal_error`.
+- Reasons (log field `reason`, metric label): `rule`, `default_deny`, `unknown_policy`,
+  `untrusted_peer`, `bad_request`, `internal_error`.
 
 ### Logging
 - `log.level`, `log.format` (`json`, `console`), `log.file` (empty = stdout) with
   `log.rotate` (`max_size_mb`, `max_age_days`, `max_backups`, `compression`:
   `none`/`gzip`/`zstd`; timberjack). The file is opened in append mode, never truncated.
 - Decision log (`log.decisions`: `deny` default, `all`, `none`) at info: `decision`,
-  `reason`, `route`, `rule`, `ip`, `host`, `path`, `method`, and `country` when known.
-  Header values are never logged.
+  `reason`, `policy`, `rule`, `ip`, and `country` when known. Header values are never
+  logged.
 - `log.ip`: `full` (default), `truncate` (IPv4 to /24, IPv6 to /48), `none` (field
   omitted). Applies to every log line with a client IP (decision log, untrusted peer).
-- Warnings about single requests (untrusted peer, unknown route) are sampled (5 per
+- Warnings about single requests (untrusted peer, unknown policy) are sampled (5 per
   minute), so a client hammering the public port cannot flood the log; the metrics count
   every request.
 
 ### Metrics
 Own registry (never `prometheus.DefaultRegisterer`), Go and process collectors included.
-Route and rule counters are bound once per state, request and country counters on first
+Policy and rule counters are bound once per state, request and country counters on first
 use (so only combinations that occurred appear); recording a decision is a few atomic
-adds without allocation (about 35 ns). Series of removed routes and rules are deleted
+adds without allocation (about 35 ns). Series of removed policies and rules are deleted
 after a reload; list, source and GeoIP series come from the current state at scrape
 time.
 
@@ -553,12 +532,12 @@ time.
 | `gatekeeper_build_info` | `version`, `commit`, `go_version` | always 1 |
 | `gatekeeper_start_time_seconds` | | process start (Unix time) |
 | `gatekeeper_uptime_seconds` | | seconds since start |
-| `gatekeeper_requests_total` | `endpoint`, `decision`, `reason`, `ip_version` | decisions; `ip_version` 4, 6 or `none` |
+| `gatekeeper_requests_total` | `endpoint`, `decision`, `reason`, `ip_version` | decisions; `endpoint` `verify` or `check`, `ip_version` 4, 6 or `none` |
 | `gatekeeper_requests_by_country_total` | `country`, `decision` | only with a country source; `unknown` without data |
-| `gatekeeper_route_requests_total` | `route`, `decision` | decisions per route |
-| `gatekeeper_rule_matches_total` | `route`, `rule`, `action` | which rule decided |
+| `gatekeeper_policy_requests_total` | `policy`, `decision` | decisions per policy |
+| `gatekeeper_rule_matches_total` | `policy`, `rule`, `action` | which rule decided |
 | `gatekeeper_request_duration_seconds` | `endpoint` | histogram, handler time |
-| `gatekeeper_routes`, `gatekeeper_rules`, `gatekeeper_policies` | | current config |
+| `gatekeeper_policies`, `gatekeeper_rules` | | current config (rules after `use`) |
 | `gatekeeper_lists` | | number of lists |
 | `gatekeeper_list_entries` | `list`, `family` | prefixes per list, `ipv4`/`ipv6` |
 | `gatekeeper_list_source_up` | `list`, `source` | 1 if the last load/fetch succeeded |
@@ -592,12 +571,12 @@ time.
 ### CLI
 - `gatekeeper serve`: section 6.
 - `gatekeeper validate`: loads and validates the config, parses the local list files and
-  opens the GeoIP files (URL sources are not fetched: `not checked`); prints the routes in
-  selection order with their flattened rules, the lists with sizes and sources, and the
+  opens the GeoIP files (URL sources are not fetched: `not checked`); prints the policies in
+  name order with their flattened rules, the lists with sizes and sources, and the
   GeoIP databases. Exit 0 valid, 1 invalid.
 - `gatekeeper check`: loads everything like `serve` (URL sources fetched, cache read but
-  not written), evaluates one request from flags (`--ip` required; `--host`, `--path`
-  default `/`, `--method` default `GET`, repeated `--header K=V`, `--route`) and prints
+  not written), evaluates one request from flags (`--policy` and `--ip` required, repeated
+  `--header K=V`) and prints
   the decision. Exit 0 allowed, 2 denied, 1 error.
 - `gatekeeper healthcheck`: GET `/health` of the admin listener (a wildcard address is
   reached on loopback), exit 0 when it answers 200; the image's `HEALTHCHECK`.
@@ -613,9 +592,20 @@ time.
   wins, so a reader sees the outcome without knowing a precedence model. An override
   (admins despite the blocklist) is an allow above the deny. Implicit whitelist/blacklist
   modes and `precedence` were dropped: they made the same rule mean different things.
-- **Routes selected by an index, not by evaluating every rule:** host and path decide which
-  rules apply with map lookups and a few prefix checks, independent of the number of
-  routes. Ties are config errors instead of an order-dependent result.
+- **The proxy names the policy, gatekeeper never reads the URL:** gatekeeper used to
+  select a route by forwarded host and path and to normalise the path itself. That
+  made the decision depend on headers gatekeeper cannot authenticate (a proxy that passes
+  a client's `X-Forwarded-Uri` let the client choose the rules) and on a second reading
+  of the URL that had to match the proxy's and the backend's exactly (encoded `?`/`#`,
+  Unicode, case, dot segments). With `/verify/<policy>` the policy is part of the proxy's
+  configuration and the URL is read once, by the proxy that also routes the request.
+  Cost: path-level policy is one proxy location per policy, and the path tricks are the
+  proxy's to refuse (README; Traefik needs `encodedCharacters`), checked by
+  `test/proxy/run.sh`. Method restrictions also live in the proxy.
+- **Policies only, no routes:** with the URL gone, a route was a named list of rules,
+  exactly what a policy is. One concept: every policy is callable, `use` composes them.
+  A building block called directly is no hole: the proxy picks the name (an unknown one
+  is denied), and a block that only denies ends in `default_deny`.
 - **Structured matchers, no expression language:** CEL, expr-lang and Rego were
   considered. None knows IP ranges, lists or GeoIP (they would be custom functions
   anyway); expressions cannot be indexed, are harder to validate with field paths and
@@ -630,18 +620,13 @@ time.
 - **One immutable snapshot, one writer:** the request path does one atomic load, no lock.
   The reloader builds the next snapshot completely before the swap, so a reload is all or
   nothing, and rules always fit the lists they reference.
-- **Fail closed everywhere:** an untrusted peer, a missing header, an unknown route, a
+- **Fail closed everywhere:** an untrusted peer, a missing header, an unknown policy, a
   panic, an empty config and a failed list all end in deny or in keeping the last good
   state. A failed list never becomes an empty list (which would open a blocklist); nor
   does a file source that had entries and now reads empty (an in-place rewrite or
   incident): it keeps its last good table. A config key written with no value is an error,
   not a silently dropped matcher, and an expanded `${VAR}` that holds a null token stays a
   string rather than blanking the field (`admin.token`).
-- **Leading `//` is denied, not collapsed:** `path.Clean` collapses a leading `//` to one
-  slash, but a backend that resolves the request target as a URL reads a leading `//x` as
-  a network-path reference (host `x`, the rest the path) and serves a different path than
-  the one matched. Interior `//` is collapsed as every backend does; only a leading `//`
-  (also `/%2f…`) is refused.
 - **Client IP from the right:** the leftmost `X-Forwarded-For` entry is whatever the
   client sent; only entries added by trusted proxies are trustworthy. `trusted_proxies`
   is required for the same reason. A header with trusted proxies only is denied rather
@@ -649,16 +634,16 @@ time.
   visitor would otherwise be decided as the CDN, and rules for private ranges would
   let the internet in. A client inside a trusted range cannot be told apart from a
   proxy; `trusted_proxies` must list proxies, not whole networks.
-- **Forwarded headers belong to the last proxy:** gatekeeper cannot tell whether host,
-  URI and method were set by the proxy or passed on from the client. A proxy that
-  trusts an upstream's forwarded headers must overwrite them (README, `test/proxy`).
+- **Only the client IP header belongs to the proxy:** gatekeeper cannot tell whether it
+  was set by the proxy or passed on from the client; reading it from the right and
+  requiring `trusted_proxies` covers that. No other forwarded header is read.
 - **No silent widening of ranges:** a CIDR with host bits set is refused, not masked: a
   typo or a truncated list line would otherwise widen an allow list.
 - **Remote lists with a disk cache:** a feed outage must neither open nor block the gate,
   also across a restart; the last good copy covers both. Conditional requests keep
   refreshes cheap.
 - **One main file plus sources:** settings live in one place; what changes often (lists,
-  policies, routes) can be split into files and directories, and later come from other
+  policies) can be split into files and directories, and later come from other
   source types (HTTP) through the same loader. Restart-only settings are only those that
   cannot change on a running process (listeners, log output).
 - **Watch directories and compare file identity:** watching a file loses it after the
@@ -669,22 +654,16 @@ time.
   same version for everyone), knows the scenarios and checks every answer's status
   before measuring, corrects coordinated omission at fixed rates, and costs less CPU
   per request than gatekeeper, so the server is what is measured.
-- **Standard library router:** three public and five admin routes need no router library;
+- **Standard library router:** two public and five admin routes need no router library;
   `net/http` patterns are enough (chi dropped).
 - **YAML with go-yaml, no viper:** strict decoding with field paths and lines; viper
   lowercases map keys and cannot report unknown keys.
-- **Deviation: `policy` imports `config` types:** the rule tree (routes, rules, nested
+- **Deviation: `policy` imports `config` types:** the rule tree (policies, rules, nested
   conditions) is the config; mirroring it as `policy` settings would duplicate a dozen
   types for no gain. `config` has no logic dependencies, so the edge cannot create a
   cycle. All other packages follow the settings rule.
 - **URL sources over https only:** an allow list fetched over plain http could be
   rewritten in transit to let anyone in.
-- **Strict path normalisation:** the proxy forwards the raw URI and the backend decodes
-  it its own way; any form two backends could read differently (backslashes, double
-  encoding, `;` parameters, dot segments, a raw `#`, repeated header values) is either
-  normalised conservatively or denied, never matched against a less restrictive route.
-  Dot segments are denied, not resolved: resolving them after stripping `;` parameters
-  produced a path an RFC 3986 backend reads differently (`/admin/..;x/..`).
 - **Aggregated list tables:** merging overlapping and adjacent prefixes keeps the
   coverage and saves memory; the metric counts prefixes, not input lines.
 - **No decision headers in responses:** proxies pass deny responses to the client;
@@ -789,7 +768,7 @@ Allowed package-level variables: `Err…` sentinels, and build info set by the l
 
 ### Logging
 - `zerolog.Logger` is created in the composition root and injected; every component gets
-  `log.With().Str("component", name).Logger()` (plus `list`, `source`, `route` where it
+  `log.With().Str("component", name).Logger()` (plus `list`, `source`, `policy` where it
   applies).
 - Log with context fields, not formatted strings:
   `.Str("list", name).Err(err).Msg("list source failed")`.
@@ -806,9 +785,9 @@ Allowed package-level variables: `Err…` sentinels, and build info set by the l
 ## 11. Security
 
 - Secrets: env vars via `${VAR}`; never in committed files, never logged.
-- Input validation at the boundary: config load (field paths), request normalisation in
+- Input validation at the boundary: config load (field paths), peer and client IP in
   `api` (section 7), `/check` body (size, JSON, fields).
-- Only peers in `trusted_proxies` may ask for decisions or set forwarded headers.
+- Only peers in `trusted_proxies` may ask for decisions or name the client.
 - The admin listener defaults to `127.0.0.1:9090`; exposing it needs `admin.token`
   (README says so). Debug endpoints are never on the public listener.
 - HTTP servers: read/write/idle timeouts from `server`, `MaxHeaderBytes` 32 KiB.
@@ -844,13 +823,13 @@ Allowed package-level variables: `Err…` sentinels, and build info set by the l
 | Element | Convention | Example |
 |---|---|---|
 | Packages | lowercase, singular, compound allowed, never plural | `iplist`, `geoip` |
-| Files | lowercase, underscores | `route_index.go`, `route_index_test.go` |
+| Files | lowercase, underscores | `compile_geo.go`, `policy_test.go` |
 | Exported | PascalCase | `NewURLSource`, `Snapshot` |
-| Unexported | camelCase | `selectRoute`, `parseLine` |
+| Unexported | camelCase | `matchHeader`, `parseLine` |
 | Receivers | one letter, consistent per type | `s *Snapshot`, `r *Reloader` |
 | Acronyms | stdlib style | `IP`, `URL`, `ASN`, `clientIP` |
 | Errors | `Err…` sentinels, `…Error` types | `ErrEmptyList`, `FieldError` |
-| Functions | verb + noun | `buildTable`, `normalizePath` |
+| Functions | verb + noun | `buildTable`, `parseLine` |
 
 ### Documentation
 - Package doc and doc comments on exported types: MUST. On exported functions: SHOULD.
@@ -870,19 +849,21 @@ Allowed package-level variables: `Err…` sentinels, and build info set by the l
   DB files written by `geoip/geoiptest` (mmdbwriter, used by tests only), never a real
   GeoLite2 file.
 - Security behaviour has explicit regression tests: every case in section 7 "Request
-  handling" (spoofed `X-Forwarded-For`, untrusted peer, query string, `..`, `%2e%2e`,
-  `..;x`, `#`, double encoding, `//`, host case and port, missing and repeated headers),
-  route selection ties and fallbacks, a
-  failed list or reload keeping the old snapshot, an empty config denying everything.
+  handling" (spoofed `X-Forwarded-For`, untrusted peer, only trusted proxies, missing or
+  unparsable client IP, unknown and malformed policy names (also a rule name), forwarded host/URI/method
+  ignored), the removed configuration keys failing to load, a failed list or reload
+  keeping the old snapshot, an empty config denying everything. `test/proxy/run.sh`
+  covers path tricks through each proxy (encoded traversal, dot segments, `//`) and the
+  deny catch-all.
 - Hot path (MUST): `policy` has a test that `Snapshot.Evaluate` allocates nothing
-  (`testing.AllocsPerRun` = 0) for every matcher type, and benchmarks with 100 routes and
+  (`testing.AllocsPerRun` = 0) for every matcher type, and benchmarks with 100 policies and
   a 1 M-entry list (`BenchmarkEvaluate`); `api` has `BenchmarkVerify` for the whole
   handler. A change that slows them noticeably needs a reason in the PR.
 - `internal/app` has a startup test (example config, temp dir, fake clock) and a reload
   test (edit files, trigger, compare snapshots).
 - End-to-end (`test/e2e`, build tag `e2e`, `make e2e`): builds the binary with `-race`,
   starts real processes on loopback ports and checks them over HTTP: every decision
-  path and normalisation case, the untrusted peer (connecting from 127.0.0.2), admin
+  path, the untrusted peer (connecting from 127.0.0.2), admin
   endpoints and token, metrics, the decision log without secrets, hot reload of config,
   lists and GeoIP (including invalid edits keeping the state), the remote list over
   HTTPS with its cache, startup failures, SIGTERM and the CLI exit codes. Real clock
@@ -988,7 +969,7 @@ Scopes used in gatekeeper:
 `release`, `ci`, `deps`
 
 ```
-feat(policy): add the path_regex matcher
+feat(policy): add the asn matcher
 fix(api): take the client ip from the rightmost untrusted entry
 perf(iplist): build tables with insert instead of insert persist
 feat(config)!: replace precedence with first-match rules
@@ -1080,7 +1061,7 @@ change keeps its own branch and merge commit:
 ### Adding a matcher
 1. Config: the key in `config.Condition`, its validation (non-empty values, format,
    required GeoIP database) with field paths in `validate_condition.go`, and a commented
-   example in `example/policies/routes.yaml`.
+   example in `example/policies/policies.yaml`.
 2. `policy`: a `kind…` constant and its `case` in `node.match` (`match.go`), and the
    compile step in `compile.go`/`compile_geo.go` that prepares everything (parsing,
    lookups, sets); `match` reads only the node and the evaluation context and allocates

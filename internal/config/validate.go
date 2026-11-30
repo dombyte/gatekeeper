@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
-	pathpkg "path"
 	"slices"
 	"strings"
 	"time"
@@ -36,8 +35,7 @@ func (v *validator) addf(file, path, format string, args ...any) {
 	})
 }
 
-// validate checks every value of cfg and normalises hosts and paths of routes. It
-// returns all problems.
+// validate checks every value of cfg and returns all problems.
 func validate(cfg *Config) []error {
 	v := &validator{cfg: cfg}
 	main := cfg.Files[0]
@@ -45,7 +43,6 @@ func validate(cfg *Config) []error {
 	v.logSettings(main)
 	v.lists()
 	v.policies()
-	v.routes()
 	return v.errs
 }
 
@@ -59,7 +56,7 @@ func (v *validator) settings(file string) {
 	v.nonEmpty(file, "admin.listen", c.Admin.Listen)
 	v.timeouts(file)
 	v.statuses(file)
-	v.requestHeaders(file)
+	v.headerName(file, "request.client_ip_header", c.Request.ClientIPHeader)
 	if len(c.TrustedProxies) == 0 {
 		v.addf(file, "trusted_proxies", "at least one proxy address or range is required")
 	}
@@ -86,19 +83,6 @@ func (v *validator) statuses(file string) {
 	}
 	if c.Response.DenyStatus < minStatusDeny || c.Response.DenyStatus > maxStatusDeny {
 		v.addf(file, "response.deny_status", "must be 4xx or 5xx")
-	}
-}
-
-// requestHeaders checks the names of the forwarded headers.
-func (v *validator) requestHeaders(file string) {
-	c := v.cfg
-	for path, h := range map[string]string{
-		"request.client_ip_header": c.Request.ClientIPHeader,
-		"request.host_header":      c.Request.HostHeader,
-		"request.uri_header":       c.Request.URIHeader,
-		"request.method_header":    c.Request.MethodHeader,
-	} {
-		v.headerName(file, path, h)
 	}
 }
 
@@ -177,6 +161,9 @@ func (v *validator) policies() {
 	for _, p := range v.cfg.Policies {
 		path := "policies." + p.Name
 		v.name(p.File, path, p.Name)
+		if len(p.Rules) == 0 {
+			v.addf(p.File, path, "needs at least one rule")
+		}
 		v.rules(p.File, path, p.Rules)
 		if cycle := findCycle(p.Name, byName, nil); cycle != nil {
 			v.addf(p.File, path, "use cycle: %s", strings.Join(cycle, " → "))
@@ -202,103 +189,6 @@ func findCycle(name string, byName map[string]Policy, stack []string) []string {
 		}
 	}
 	return nil
-}
-
-// routes checks every route, normalises its hosts and paths and rejects two routes for
-// the same host and path.
-func (v *validator) routes() {
-	seen := map[string]string{}
-	for i := range v.cfg.Routes {
-		r := &v.cfg.Routes[i]
-		path := indexPath("routes", i)
-		v.name(r.File, path+".name", r.Name)
-		r.Host = v.hosts(r.File, path+".host", r.Host)
-		r.Path = v.paths(r.File, path+".path", r.Path)
-		if len(r.Rules) == 0 {
-			v.addf(r.File, path+".rules", "needs at least one rule")
-		}
-		v.rules(r.File, path+".rules", r.Rules)
-		for _, h := range r.Host {
-			for _, p := range r.Path {
-				key := h + p
-				if other, ok := seen[key]; ok {
-					v.addf(r.File, path, "host %q and path %q are also used by route %q",
-						h, p, other)
-				}
-				seen[key] = r.Name
-			}
-		}
-	}
-}
-
-// hosts lowercases the host patterns (default "*") and checks them.
-func (v *validator) hosts(file, path string, hosts StringList) StringList {
-	if len(hosts) == 0 {
-		return StringList{"*"}
-	}
-	out := make(StringList, 0, len(hosts))
-	for _, h := range hosts {
-		h = strings.TrimSuffix(strings.ToLower(h), ".")
-		if !isHostPattern(h) {
-			v.addf(file, path, "%q is no host name, *.domain or *", h)
-		}
-		out = append(out, h)
-	}
-	return out
-}
-
-// paths removes trailing slashes from the path prefixes (default "/") and checks them.
-func (v *validator) paths(file, path string, paths StringList) StringList {
-	if len(paths) == 0 {
-		return StringList{"/"}
-	}
-	out := make(StringList, 0, len(paths))
-	for _, p := range paths {
-		if problem := v.pathProblem(p, false); problem != "" {
-			v.addf(file, path, "%q %s", p, problem)
-		}
-		if p != "/" {
-			p = strings.TrimRight(p, "/")
-		}
-		out = append(out, p)
-	}
-	return out
-}
-
-// pathProblem says why the path p written in the configuration could never match a
-// request path, or "". Request paths are normalised (no query, parameters, empty, "."
-// or ".." segments, no segment ending in a dot or a space, no trailing slash) and, with
-// request.lowercase_paths, lowercase; a rule path in another form would never match.
-// Prefixes MAY end with a slash (it is removed), exact paths not.
-func (v *validator) pathProblem(p string, exact bool) string {
-	switch {
-	case !strings.HasPrefix(p, "/") || strings.ContainsAny(p, "?#*\\%;"):
-		return "must start with / and contain no ?, #, *, %, \\ or ;"
-	case !isCleanPath(p, exact) || hasTrimmedSegment(p):
-		return "is not a normalised path (no //, . or .. segments, no segment ending in . " +
-			"or a space, no trailing slash): it would never match"
-	case v.cfg.Request.LowercasePaths && strings.ToLower(p) != p:
-		return "must be lowercase: request.lowercase_paths lowercases request paths"
-	}
-	return ""
-}
-
-// isCleanPath reports whether p is unchanged by path.Clean; a prefix (not exact) MAY
-// also end with one slash.
-func isCleanPath(p string, exact bool) bool {
-	clean := pathpkg.Clean(p)
-	return clean == p || !exact && clean+"/" == p
-}
-
-// hasTrimmedSegment reports a segment ending in a dot or a space: request paths with one
-// are denied (Windows and IIS trim them), so a rule path with one never matches.
-func hasTrimmedSegment(p string) bool {
-	for seg := range strings.SplitSeq(p, "/") {
-		if seg != "" && (seg[len(seg)-1] == '.' || seg[len(seg)-1] == ' ') {
-			return true
-		}
-	}
-	return false
 }
 
 // rules checks a list of rules.

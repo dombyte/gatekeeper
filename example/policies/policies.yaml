@@ -1,0 +1,93 @@
+# Policies.
+#
+# POLICIES
+# A policy is a named list of rules. The reverse proxy names the policy in the URL of
+# every auth request (/verify/<policy>): it decides which of its hosts and paths use
+# which policy, gatekeeper decides who gets in. Nothing the client sends selects the
+# policy. Every policy can be called this way; a name that is not defined is denied
+# (reason unknown_policy). `use` inserts the rules of another policy, so small policies
+# (baseline below) are building blocks for the ones the proxy calls. Give the proxy a
+# catch-all (a default location or router) that calls a deny policy, so a host or path
+# without its own auth request is not left open.
+#
+# RULES
+# Rules are checked top to bottom; the first rule whose condition matches decides.
+# If no rule matches, the request is denied (reason default_deny). There is no
+# precedence: to let admins in even when they are on the blocklist, put their allow
+# above the blocklist deny.
+#   - allow: <condition>
+#   - deny: <condition>
+#   - use: <policy>          insert the rules of another policy at this position
+# A rule MAY have a `name` (used in logs and metrics; otherwise its position, #1, #2…).
+#
+# CONDITIONS
+# `always`, or a map of matchers. All keys of a map must match (AND); a list of values
+# matches if any value matches (OR).
+#   all: [conditions]        every condition matches
+#   any: [conditions]        at least one condition matches
+#   not: condition           the condition does not match
+#   list: [names]            client IP is in one of the named lists
+#   cidr: [ranges]           client IP is in one of the ranges
+#   country: [DE, AT]        ISO 3166-1 alpha-2 (needs geoip.country or geoip.city)
+#   region: [DE-BY]          ISO 3166-2 (needs geoip.city)
+#   city: [Munich]           English city name, case-insensitive (needs geoip.city)
+#   asn: [3320]              autonomous system number (needs geoip.asn)
+#   header:                  all listed headers must match
+#     X-Api-Key: present     present | absent | {equals: [..]} | {prefix: [..]} | {regex: ..}
+# An IP without GeoIP data has no country/region/city/asn: those matchers do not match
+# it, so `not: {country: [DE]}` does match it.
+# Header names are matched ignoring case, '-' and '_' alike (X_Api_Key is
+# X-Api-Key, as for CGI and PHP backends).
+
+policies:
+  # A building block: the blocklist and geo-blocking. Called on its own it only denies,
+  # so everything that passes it ends in default_deny.
+  baseline:
+    - name: blocklist
+      deny: { list: blocklist }
+    - name: dach-only
+      deny: { not: { country: [DE, AT, CH] } }
+
+  # Admins and the office. Callable too: a proxy location using /verify/office-staff
+  # lets exactly these networks in.
+  office-staff:
+    - allow: { list: [admins, office] }
+
+  # Admins get in even if they are on the blocklist or abroad; everyone else is denied.
+  # Proxy: every location of admin.example.com.
+  admin:
+    - name: admins
+      allow: { list: admins }
+
+  # Login page of the admin host, open to the office as well.
+  # Proxy: location = /login of admin.example.com (GET and HEAD only, in the proxy).
+  admin-login:
+    - use: office-staff
+
+  # Public site: blocklist and geo-blocking, then everyone.
+  shop:
+    - use: baseline
+    - allow: always
+
+  # API: known clients with a key.
+  api:
+    - use: baseline
+    - name: clients
+      allow:
+        list: api-clients
+        header:
+          X-Api-Key: { equals: ["${API_KEY}"] }
+
+  # Internal tools: office and admins, but never from one network or one city.
+  internal:
+    - deny: { any: [{ asn: [64496] }, { city: [Frankfurt] }] }
+    - use: office-staff
+
+  # Regional services: baseline, then two German states.
+  regional:
+    - use: baseline
+    - allow: { region: [DE-BY, DE-BW] }
+
+  # The proxy's catch-all: hosts and paths without a policy of their own.
+  deny-all:
+    - deny: always

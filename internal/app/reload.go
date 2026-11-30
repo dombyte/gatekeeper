@@ -105,7 +105,7 @@ func (a *App) apply(ctx context.Context, trigger string, cfg *config.Config) err
 		a.log.Warn().Msg(w)
 	}
 	a.state.Store(&api.State{
-		Policy: snap, TrustedProxies: proxyTable(cfg), Request: requestSettings(cfg),
+		Policy: snap, TrustedProxies: proxyTable(cfg), ClientIPHeader: clientIPHeader(cfg),
 		AllowStatus: cfg.Response.AllowStatus, DenyStatus: cfg.Response.DenyStatus,
 		LogIP: ipMode(cfg.Log.IP), LogDecisions: decisionLog(cfg.Log.Decisions),
 		Recorder: a.metrics.Bind(snap, geo.HasCountry()),
@@ -130,7 +130,7 @@ func (a *App) published(trigger string, cfg *config.Config, snap *policy.Snapsho
 	a.metrics.Reload(trigger, true)
 	a.storeDebug(cfg, snap, lists, geo, restart)
 	a.recordReload(trigger, nil)
-	a.log.Info().Str("trigger", trigger).Int("routes", len(snap.Routes())).
+	a.log.Info().Str("trigger", trigger).Int("policies", len(snap.Policies())).
 		Int("rules", snap.RuleCount()).Int("lists", len(lists)).Msg("configuration applied")
 }
 

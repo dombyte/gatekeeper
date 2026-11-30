@@ -16,7 +16,7 @@ import (
 // validateCommand checks the configuration and prints what it describes.
 func (c *cli) validateCommand() *cobra.Command {
 	return &cobra.Command{
-		Use: "validate", Short: "Check the configuration and print routes and lists",
+		Use: "validate", Short: "Check the configuration and print policies and lists",
 		Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			r, err := app.Validate(c.options())
@@ -40,19 +40,18 @@ func (p *printer) printf(format string, args ...any) {
 	}
 }
 
-// printReport writes the routes with their rules, the lists and the GeoIP databases.
+// printReport writes the policies with their rules, the lists and the GeoIP databases.
 func printReport(w io.Writer, r *app.Report) error {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0) //nolint:mnd // column padding
 	p := &printer{w: tw}
 	p.printf("Files:\t%s\n\n", strings.Join(r.Config.Files, ", "))
-	p.printf("ROUTE\tHOSTS\tPATHS\tRULES (first match wins, else deny)\n")
-	for _, rt := range r.Policy.Routes() {
-		rules := make([]string, 0, len(rt.Rules))
-		for _, rule := range rt.Rules {
+	p.printf("POLICY\tRULES (first match wins, else deny)\n")
+	for _, pol := range r.Policy.Policies() {
+		rules := make([]string, 0, len(pol.Rules))
+		for _, rule := range pol.Rules {
 			rules = append(rules, rule.Action.String()+" "+rule.Name)
 		}
-		p.printf("%s\t%s\t%s\t%s\n", rt.Name, strings.Join(rt.Hosts, ","),
-			strings.Join(rt.Paths, ","), strings.Join(rules, ", "))
+		p.printf("%s\t%s\n", pol.Name, strings.Join(rules, ", "))
 	}
 	printLists(p, r)
 	for _, g := range r.GeoIP {
@@ -103,13 +102,12 @@ func (c *cli) checkCommand() *cobra.Command {
 		},
 	}
 	f := cmd.Flags()
+	f.StringVar(&in.Policy, "policy", "", "policy to decide by, as in /verify/<policy> (required)")
 	f.StringVar(&in.IP, "ip", "", "client IP address (required)")
-	f.StringVar(&in.Host, "host", "", "host of the request")
-	f.StringVar(&in.Path, "path", "/", "path of the request")
-	f.StringVar(&in.Method, "method", "GET", "method of the request")
-	f.StringVar(&in.Route, "route", "", "use this route instead of selecting one by host and path")
 	f.StringArrayVar(&headers, "header", nil, "request header Name=value (repeatable)")
-	_ = cmd.MarkFlagRequired("ip") //nolint:errcheck // the flag exists
+	for _, name := range []string{"policy", "ip"} {
+		_ = cmd.MarkFlagRequired(name) //nolint:errcheck // the flags exist
+	}
 	return cmd
 }
 

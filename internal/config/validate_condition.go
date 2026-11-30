@@ -12,14 +12,14 @@ import (
 const hopByHopReason = "a hop-by-hop header is removed before the auth request"
 
 // forbiddenHeader reports whether a `header` matcher on name is refused, and why. A matcher
-// can never match the host (net/http keeps it out of the header map and the auth request's
-// Host names gatekeeper) or a hop-by-hop / Upgrade header (the reverse proxy strips those
-// from the auth request, so the rule would be dead). Names are compared with '-' and '_'
-// folded and case-insensitively, as the matcher compares them.
+// can never match the host (net/http keeps it out of the header map, and the auth
+// request's Host names gatekeeper) or a hop-by-hop / Upgrade header (the reverse proxy
+// strips those from the auth request, so the rule would be dead). Names are compared
+// with '-' and '_' folded and case-insensitively, as the matcher compares them.
 func forbiddenHeader(name string) (string, bool) {
 	switch strings.ReplaceAll(strings.ToLower(name), "_", "-") {
 	case "host":
-		return "the host is matched by the route's host, not by a header matcher", true
+		return "the auth request's host names gatekeeper, not the original request", true
 	case "connection", "keep-alive", "proxy-connection", "transfer-encoding", "te", "trailer":
 		return hopByHopReason, true
 	case "upgrade":
@@ -41,7 +41,6 @@ func (v *validator) condition(file, path string, c *Condition) {
 	v.combinators(file, path, c)
 	v.ipMatchers(file, path, c)
 	v.geoMatchers(file, path, c)
-	v.requestMatchers(file, path, c)
 	if c.Header != nil && len(c.Header) == 0 {
 		// An empty map adds no matcher: the condition would match every request.
 		v.addf(file, path+".header", "must not be empty")
@@ -58,8 +57,7 @@ func (v *validator) condition(file, path string, c *Condition) {
 // isEmpty reports whether no matcher is set.
 func (c *Condition) isEmpty() bool {
 	return countTrue(c.All != nil, c.Any != nil, c.Not != nil, c.List != nil, c.CIDR != nil,
-		c.Country != nil, c.Region != nil, c.City != nil, c.ASN != nil, c.Method != nil,
-		c.Path != nil, c.PathExact != nil, c.PathRegex != nil, c.Header != nil) == 0
+		c.Country != nil, c.Region != nil, c.City != nil, c.ASN != nil, c.Header != nil) == 0
 }
 
 // combinators checks all, any and not.
@@ -121,27 +119,6 @@ func (v *validator) geoDatabases(file, path string, c *Condition) {
 	for _, ch := range checks {
 		if ch.used && ch.missing {
 			v.addf(file, path+ch.path, "%s", ch.problem)
-		}
-	}
-}
-
-// requestMatchers checks method and the path matchers.
-func (v *validator) requestMatchers(file, path string, c *Condition) {
-	v.values(file, path+".method", c.Method, isMethod,
-		"no HTTP method (uppercase letters)")
-	v.pathValues(file, path+".path", c.Path, false)
-	v.pathValues(file, path+".path_exact", c.PathExact, true)
-	v.values(file, path+".path_regex", c.PathRegex, compiles, "no valid regular expression")
-}
-
-// pathValues reports an empty list and every path that could never match (pathProblem).
-func (v *validator) pathValues(file, path string, list StringList, exact bool) {
-	if list != nil && len(list) == 0 {
-		v.addf(file, path, "must not be empty")
-	}
-	for _, p := range list {
-		if problem := v.pathProblem(p, exact); problem != "" {
-			v.addf(file, path, "%q: no path that can match: %s", p, problem)
 		}
 	}
 }

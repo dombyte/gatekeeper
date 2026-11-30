@@ -15,20 +15,17 @@ type geoInfo = geoip.Info
 // debugState is the content of /debug/state. It never holds secrets: no tokens, no
 // header values, URLs without user info and query.
 type debugState struct {
-	Files           []string     `json:"files"`
-	Policies        int          `json:"policies"`
-	Applied         time.Time    `json:"applied"`
-	Routes          []debugRoute `json:"routes"`
-	Lists           []debugList  `json:"lists"`
-	GeoIP           []geoInfo    `json:"geoip"`
-	RestartRequired []string     `json:"restart_required"`
-	LastReload      debugReload  `json:"last_reload"`
+	Files           []string      `json:"files"`
+	Applied         time.Time     `json:"applied"`
+	Policies        []debugPolicy `json:"policies"`
+	Lists           []debugList   `json:"lists"`
+	GeoIP           []geoInfo     `json:"geoip"`
+	RestartRequired []string      `json:"restart_required"`
+	LastReload      debugReload   `json:"last_reload"`
 }
 
-type debugRoute struct {
+type debugPolicy struct {
 	Name  string      `json:"name"`
-	Hosts []string    `json:"hosts"`
-	Paths []string    `json:"paths"`
 	Rules []debugRule `json:"rules"`
 }
 
@@ -64,18 +61,18 @@ func (a *App) storeDebug(cfg *config.Config, snap *policy.Snapshot,
 	lists map[string]*iplist.List, geo []geoInfo, restart []string,
 ) {
 	d := &debugState{
-		Files: cfg.Files, Policies: len(cfg.Policies), Applied: a.clock.Now(),
+		Files: cfg.Files, Applied: a.clock.Now(),
 		GeoIP: geo, RestartRequired: restart,
 	}
 	if prev := a.debug.Load(); prev != nil {
 		d.LastReload = prev.LastReload
 	}
-	for _, rt := range snap.Routes() {
-		r := debugRoute{Name: rt.Name, Hosts: rt.Hosts, Paths: rt.Paths}
-		for _, rule := range rt.Rules {
-			r.Rules = append(r.Rules, debugRule{Name: rule.Name, Action: rule.Action.String()})
+	for _, p := range snap.Policies() {
+		dp := debugPolicy{Name: p.Name}
+		for _, rule := range p.Rules {
+			dp.Rules = append(dp.Rules, debugRule{Name: rule.Name, Action: rule.Action.String()})
 		}
-		d.Routes = append(d.Routes, r)
+		d.Policies = append(d.Policies, dp)
 	}
 	for _, l := range cfg.Lists {
 		built := lists[l.Name]
@@ -117,10 +114,7 @@ func withStatuses(lists []debugList, statuses map[string][]iplist.SourceStatus) 
 func metricsState(cfg *config.Config, snap *policy.Snapshot, lists map[string]*iplist.List,
 	geo []geoInfo,
 ) metrics.State {
-	s := metrics.State{
-		Routes: len(snap.Routes()), Rules: snap.RuleCount(),
-		Policies: len(cfg.Policies),
-	}
+	s := metrics.State{Rules: snap.RuleCount(), Policies: len(snap.Policies())}
 	for _, l := range cfg.Lists {
 		built := lists[l.Name]
 		s.Lists = append(s.Lists, listState(l.Name, built.Table.Size4(), built.Table.Size6(),
@@ -132,9 +126,9 @@ func metricsState(cfg *config.Config, snap *policy.Snapshot, lists map[string]*i
 
 // metricsStateFromDebug returns the exported state after a status update.
 func metricsStateFromDebug(d *debugState) metrics.State {
-	s := metrics.State{Routes: len(d.Routes), Policies: d.Policies, GeoIP: geoStates(d.GeoIP)}
-	for _, r := range d.Routes {
-		s.Rules += len(r.Rules)
+	s := metrics.State{Policies: len(d.Policies), GeoIP: geoStates(d.GeoIP)}
+	for _, p := range d.Policies {
+		s.Rules += len(p.Rules)
 	}
 	for _, l := range d.Lists {
 		s.Lists = append(s.Lists, listState(l.Name, l.Entries4, l.Entries6, l.Sources))

@@ -42,7 +42,7 @@ const (
 type FieldError struct {
 	// File is the configuration file.
 	File string
-	// Path is the field path, e.g. "routes[2].rules[0].allow.list".
+	// Path is the field path, e.g. "policies.admin[0].allow.list".
 	Path string
 	// Problem says what is wrong.
 	Problem string
@@ -80,7 +80,6 @@ type MainFile struct {
 type SourceFile struct {
 	Lists    map[string][]ListSource `yaml:"lists"`
 	Policies map[string][]Rule       `yaml:"policies"`
-	Routes   []Route                 `yaml:"routes"`
 }
 
 // Load reads the main file at path and its sources and returns the validated
@@ -99,7 +98,6 @@ func Load(path string, getenv func(string) string) (*Config, error) {
 	cfg := newConfig(abs, main)
 	b := &builder{
 		cfg: cfg, lists: map[string]string{}, policies: map[string]string{},
-		routes: map[string]string{},
 	}
 	cfg.TrustedProxies, b.errs = parseProxies(abs, main.TrustedProxies)
 	b.merge(abs, &main.SourceFile)
@@ -151,10 +149,7 @@ func defaultMain() *MainFile {
 			},
 		},
 		CacheDir: defaultCacheDir,
-		Request: Request{
-			ClientIPHeader: "X-Forwarded-For", HostHeader: "X-Forwarded-Host",
-			URIHeader: "X-Forwarded-Uri", MethodHeader: "X-Forwarded-Method",
-		},
+		Request:  Request{ClientIPHeader: "X-Forwarded-For"},
 		Response: Response{AllowStatus: defaultAllowStatus, DenyStatus: defaultDenyStatus},
 	}
 }
@@ -168,12 +163,12 @@ func newConfig(path string, m *MainFile) *Config {
 	}
 }
 
-// builder merges the lists, policies and routes of all files, remembering where each
+// builder merges the lists and policies of all files, remembering where each
 // name was defined.
 type builder struct {
-	cfg                     *Config
-	lists, policies, routes map[string]string
-	errs                    []error
+	cfg             *Config
+	lists, policies map[string]string
+	errs            []error
 }
 
 // loadSources reads every file of the sources (a file, or the YAML files of a
@@ -263,7 +258,7 @@ func sameFile(a, b string) bool {
 	return errA == nil && errB == nil && os.SameFile(ai, bi)
 }
 
-// merge adds the lists, policies and routes of file f; a name defined twice is an error
+// merge adds the lists and policies of file f; a name defined twice is an error
 // naming both files.
 func (b *builder) merge(file string, f *SourceFile) {
 	resolve := resolver(filepath.Dir(file))
@@ -278,12 +273,6 @@ func (b *builder) merge(file string, f *SourceFile) {
 		if b.claim(b.policies, "policy", name, file, "policies."+name) {
 			b.cfg.Policies = append(b.cfg.Policies,
 				Policy{Name: name, File: file, Rules: f.Policies[name]})
-		}
-	}
-	for i, r := range f.Routes {
-		if b.claim(b.routes, "route", r.Name, file, indexPath("routes", i)) {
-			r.File = file
-			b.cfg.Routes = append(b.cfg.Routes, r)
 		}
 	}
 }

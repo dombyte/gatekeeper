@@ -39,7 +39,7 @@ type Meta struct {
 	LoadCPUs    string  `json:"load_cpus,omitempty"`
 	Gatekeeper  string  `json:"gatekeeper"`
 	GoVersion   string  `json:"go_version"`
-	Routes      int     `json:"routes"`
+	Policies    int     `json:"policies"`
 	ListEntries int     `json:"list_entries"`
 	Duration    float64 `json:"duration_s"`
 	Warmup      float64 `json:"warmup_s"`
@@ -167,13 +167,13 @@ func (s *suite) init(path, conns string) error {
 	for i := range variantsEach {
 		for _, sc := range s.sf.Scenarios {
 			if i < len(sc.Requests) {
-				s.mix = append(s.mix, encode(sc.Requests[i], ModeVerify, "/verify"))
+				s.mix = append(s.mix, encode(sc.Requests[i], ModeVerify))
 			}
 		}
 	}
 	for _, sc := range s.sf.Scenarios {
 		for _, r := range sc.Requests {
-			s.byName[sc.Name] = append(s.byName[sc.Name], encode(r, ModeVerify, "/verify"))
+			s.byName[sc.Name] = append(s.byName[sc.Name], encode(r, ModeVerify))
 		}
 	}
 	return nil
@@ -218,7 +218,7 @@ func (s *suite) meta(meta Meta, m metricSet) Meta {
 	meta.GoVersion = m.label("gatekeeper_build_info", "go_version")
 	meta.Gatekeeper = m.label("gatekeeper_build_info", "version") + " (" +
 		m.label("gatekeeper_build_info", "commit") + ")"
-	meta.Routes, meta.ListEntries = s.sf.Routes, s.sf.ListEntries
+	meta.Policies, meta.ListEntries = s.sf.Policies, s.sf.ListEntries
 	meta.Duration, meta.Warmup = s.dur.Seconds(), s.warmup.Seconds()
 	meta.ServerEnv = s.serverEnv
 	return meta

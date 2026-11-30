@@ -113,24 +113,21 @@ func (a *Admin) auth(next http.Handler) http.Handler {
 
 // CheckRequest is the body of POST /check.
 type CheckRequest struct {
+	Policy  string            `json:"policy"`
 	IP      string            `json:"ip"`
-	Host    string            `json:"host"`
-	Path    string            `json:"path"`
-	Method  string            `json:"method"`
 	Headers map[string]string `json:"headers"`
-	Route   string            `json:"route"`
 }
 
 // CheckResponse is the answer of POST /check.
 type CheckResponse struct {
 	Allowed bool           `json:"allowed"`
 	Reason  string         `json:"reason"`
-	Route   string         `json:"route,omitempty"`
+	Policy  string         `json:"policy,omitempty"`
 	Rule    string         `json:"rule,omitempty"`
 	Geo     policy.GeoInfo `json:"geo"`
 }
 
-// check evaluates a request given as JSON, like /verify but without peer check.
+// check evaluates a request given as JSON, like /verify/{policy} but without peer check.
 func (a *Admin) check(w http.ResponseWriter, r *http.Request) {
 	var in CheckRequest
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxCheckBody))
@@ -140,24 +137,21 @@ func (a *Admin) check(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st := a.d.State.Current()
-	req, err := CheckRequestFor(&in, st.Request.LowercasePaths)
+	req, err := CheckRequestFor(&in)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, errorBody{err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, Evaluate(st.Policy, req, in.Route))
+	writeJSON(w, http.StatusOK, Evaluate(st.Policy, req, in.Policy))
 }
 
-// Evaluate decides req (by the named route when route is set) and describes the
-// decision; it serves /check and the check command.
-func Evaluate(p *policy.Snapshot, req *policy.Request, route string) CheckResponse {
-	d := p.Evaluate(req)
-	if route != "" {
-		d = p.EvaluateRoute(route, req)
-	}
-	out := CheckResponse{Allowed: d.Allowed, Reason: d.Reason.String(), Geo: p.Geo(req.IP)}
-	if d.Route != nil {
-		out.Route = d.Route.Name
+// Evaluate decides req by the named policy and describes the decision; it serves /check
+// and the check command.
+func Evaluate(s *policy.Snapshot, req *policy.Request, name string) CheckResponse {
+	d := s.Evaluate(name, req)
+	out := CheckResponse{Allowed: d.Allowed, Reason: d.Reason.String(), Geo: s.Geo(req.IP)}
+	if d.Policy != nil {
+		out.Policy = d.Policy.Name
 	}
 	if d.Rule != nil {
 		out.Rule = d.Rule.Name
@@ -167,32 +161,21 @@ func Evaluate(p *policy.Snapshot, req *policy.Request, route string) CheckRespon
 
 // Errors of check requests.
 var (
+	errCheckPolicy = errors.New("policy: required")
 	errCheckIP     = errors.New("ip: not an IP address")
-	errCheckHost   = errors.New("host: invalid")
-	errCheckPath   = errors.New("path: invalid")
-	errCheckMethod = errors.New("method: invalid")
 )
 
-// CheckRequestFor validates and normalises a check request (path default /, method GET).
-func CheckRequestFor(in *CheckRequest, lowercasePaths bool) (*policy.Request, error) {
+// CheckRequestFor validates a check request: a policy name and a client address are
+// required.
+func CheckRequestFor(in *CheckRequest) (*policy.Request, error) {
+	if in.Policy == "" {
+		return nil, errCheckPolicy
+	}
 	ip, err := checkIP(in.IP)
 	if err != nil {
 		return nil, err
 	}
 	req := &policy.Request{IP: ip, Header: http.Header{}}
-	if in.Host != "" {
-		var ok bool
-		if req.Host, ok = normalizeHost(in.Host); !ok {
-			return nil, errCheckHost
-		}
-	}
-	var ok bool
-	if req.Path, ok = normalizePath(defaultString(in.Path, "/"), lowercasePaths); !ok {
-		return nil, errCheckPath
-	}
-	if req.Method, ok = normalizeMethod(defaultString(in.Method, http.MethodGet)); !ok {
-		return nil, errCheckMethod
-	}
 	for k, v := range in.Headers {
 		req.Header.Set(k, v)
 	}
@@ -207,14 +190,6 @@ func checkIP(s string) (netip.Addr, error) {
 		return netip.Addr{}, errCheckIP
 	}
 	return ip.Unmap(), nil
-}
-
-// defaultString returns s, or def when s is empty.
-func defaultString(s, def string) string {
-	if s == "" {
-		return def
-	}
-	return s
 }
 
 // debugState writes the runtime state.

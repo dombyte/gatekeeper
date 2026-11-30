@@ -50,9 +50,9 @@ func decodeStrict(file string, n *yaml.Node, out any, getenv func(string) string
 }
 
 // nullValues reports every explicit null value below n (a bare "key:", "key: ~" or
-// "key: null"), with its field path. A null leaves the field unset, so a matcher or a
-// route field written that way is silently dropped and a rule matches more than it
-// reads (allow: {path: [/admin], list:} would allow everyone). Fail closed by refusing
+// "key: null"), with its field path. A null leaves the field unset, so a matcher written that
+// way is silently dropped and a rule matches more than it reads
+// (allow: {cidr: [10.0.0.0/8], list:} would allow the whole range). Fail closed by refusing
 // it. It runs before ${VAR} expansion, so a value from a variable is handled by
 // expandScalar instead; an explicit empty string ("") is quoted and stays a value.
 func nullValues(n *yaml.Node, path string) []error {
