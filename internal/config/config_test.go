@@ -47,7 +47,7 @@ func TestLoad_ExampleConfig(t *testing.T) {
 	assert.Len(t, cfg.Files, 3)
 	assert.Len(t, cfg.SourceDirs, 1)
 	assert.Equal(t, []string{"admins", "api-clients", "blocklist", "office"}, listNames(cfg))
-	assert.Len(t, cfg.Policies, 9)
+	assert.Len(t, cfg.Policies, 11)
 	bl := cfg.Lists[2]
 	assert.True(t, filepath.IsAbs(bl.Sources[0].File))
 	assert.Equal(t, ByteSize(16<<20), bl.Sources[1].MaxSize)
@@ -236,6 +236,29 @@ func TestLoad_RuleErrors(t *testing.T) {
 		"bad header name":  {`[{allow: {header: {"X A": present}}}]`, "no valid header name"},
 		"bad header match": {`[{allow: {header: {X-A: there}}}]`, "expected present, absent"},
 		"bad rule name":    {`[{name: Admins, allow: always}]`, "must be lowercase"},
+		"empty suffix":     {`[{allow: {header: {X-A: {suffix: [""]}}}}]`, "suffix: \"\": empty"},
+		"empty contains":   {`[{allow: {header: {X-A: {contains: []}}}}]`, "contains: must not be empty"},
+		"suffix and contains": {
+			`[{allow: {header: {X-A: {suffix: a, contains: b}}}}]`, "suffix, contains and regex",
+		},
+		"bad continent":       {`[{allow: {continent: [EUR]}}]`, "no continent code (AF, AN"},
+		"continent needs db":  {`[{allow: {continent: EU}}]`, "continent: needs geoip.country"},
+		"asn_org needs db":    {`[{allow: {asn_org: Example}}]`, "asn_org: needs geoip.asn"},
+		"empty asn_org":       {`[{allow: {asn_org: []}}]`, "asn_org: must not be empty"},
+		"empty time":          {`[{allow: {time: {}}}]`, "time: needs weekdays or hours"},
+		"time zone only":      {`[{allow: {time: {zone: UTC}}}]`, "needs weekdays or hours"},
+		"bad zone":            {`[{allow: {time: {zone: Mars/Base, hours: 08:00-18:00}}}]`, "no IANA time zone"},
+		"local zone":          {`[{allow: {time: {zone: Local, hours: 08:00-18:00}}}]`, "depends on the host"},
+		"bad weekday":         {`[{allow: {time: {weekdays: [monday]}}}]`, `"monday": no weekday`},
+		"bad weekday range":   {`[{allow: {time: {weekdays: [mon-xyz]}}}]`, "no weekday"},
+		"empty weekdays":      {`[{allow: {time: {weekdays: []}}}]`, "weekdays: must not be empty"},
+		"empty hours":         {`[{allow: {time: {hours: []}}}]`, "hours: must not be empty"},
+		"bad hours":           {`[{allow: {time: {hours: ["8-18"]}}}]`, "no time range"},
+		"hours past midnight": {`[{allow: {time: {hours: ["08:00-24:01"]}}}]`, "no time range"},
+		"start at 24:00":      {`[{allow: {time: {hours: ["24:00-06:00"]}}}]`, "no time range"},
+		"signed hours":        {`[{allow: {time: {hours: ["+8:00-18:00"]}}}]`, "no time range"},
+		"equal hours":         {`[{allow: {time: {hours: ["08:00-08:00"]}}}]`, "start and end are equal"},
+		"unknown time key":    {`[{allow: {time: {days: [mon]}}}]`, "time.days: unknown key"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -247,6 +270,67 @@ func TestLoad_RuleErrors(t *testing.T) {
 			assert.ErrorContains(t, err, tt.want)
 		})
 	}
+}
+
+func TestParseWeekdays(t *testing.T) {
+	t.Parallel()
+	bits := func(days ...time.Weekday) uint8 {
+		var b uint8
+		for _, d := range days {
+			b |= 1 << d
+		}
+		return b
+	}
+	tests := map[string]uint8{
+		"mon":     bits(time.Monday),
+		"sun":     bits(time.Sunday),
+		"mon-fri": bits(time.Monday, time.Tuesday, time.Wednesday, time.Thursday, time.Friday),
+		"fri-mon": bits(time.Friday, time.Saturday, time.Sunday, time.Monday),
+		"sat-sat": bits(time.Saturday),
+	}
+	for in, want := range tests {
+		got, err := ParseWeekdays(in)
+		require.NoError(t, err, in)
+		assert.Equal(t, want, got, in)
+	}
+	for _, bad := range []string{"", "Mon", "monday", "mo", "mon-", "-fri", "onm", "mon-fri-sat"} {
+		_, err := ParseWeekdays(bad)
+		assert.Error(t, err, bad)
+	}
+}
+
+func TestParseHours(t *testing.T) {
+	t.Parallel()
+	tests := map[string][2]int{
+		"08:00-18:00": {480, 1080},
+		"00:00-24:00": {0, 1440},
+		"22:30-06:15": {1350, 375},
+		"23:59-00:00": {1439, 0},
+	}
+	for in, want := range tests {
+		start, end, err := ParseHours(in)
+		require.NoError(t, err, in)
+		assert.Equal(t, want, [2]int{start, end}, in)
+	}
+	for _, bad := range []string{
+		"", "08:00", "8:00-18:00", "08:60-18:00", "25:00-26:00", "24:00-01:00", "08:00-08:00",
+		"08:00-18:00-19:00", "0a:00-18:00", " 8:00-18:00",
+	} {
+		_, _, err := ParseHours(bad)
+		assert.Error(t, err, bad)
+	}
+}
+
+func TestLoadZone(t *testing.T) {
+	t.Parallel()
+	loc, err := LoadZone("")
+	require.NoError(t, err)
+	assert.Equal(t, time.UTC, loc)
+	loc, err = LoadZone("Europe/Berlin")
+	require.NoError(t, err)
+	assert.Equal(t, "Europe/Berlin", loc.String())
+	_, err = LoadZone("Local")
+	assert.Error(t, err)
 }
 
 func TestLoad_NullValueRejected(t *testing.T) {

@@ -18,8 +18,8 @@ follow it; there is no external document to consult.
 
 gatekeeper is a **forward-auth decision service**: a reverse proxy (Traefik `forwardAuth`,
 nginx `auth_request`, Caddy `forward_auth`) asks it for every request whether the request
-may pass, and gatekeeper answers allow or deny from the client IP, GeoIP data and
-headers.
+may pass, and gatekeeper answers allow or deny from the client IP, GeoIP data,
+headers and the time of the decision.
 
 - **Input:** one HTTP request per proxied request on `/verify/<policy>`: the proxy names
   the **policy** for the location or router the request matched, and sends the client IP
@@ -352,9 +352,12 @@ gatekeeper is a **long-running** process.
   host and path selection (`routes`, `request.host_header`/`uri_header`/
   `method_header`/`lowercase_paths`, the `method`/`path`/`path_exact`/`path_regex`
   matchers) are unknown keys, so an old configuration fails instead of losing rules;
-  country codes are two uppercase letters, regions `CC-XXX`; regexes compile; `country`
-  needs `geoip.country` or `geoip.city`, `region`/`city` need `geoip.city`, `asn` needs
-  `geoip.asn`; `allow_status` 2xx and `deny_status` 4xx/5xx; URL sources are `https://`
+  country codes are two uppercase letters, regions `CC-XXX`, continents one of `AF`,
+  `AN`, `AS`, `EU`, `NA`, `OC`, `SA`; regexes compile; `country` and `continent` need
+  `geoip.country` or `geoip.city`, `region`/`city` need `geoip.city`, `asn` and
+  `asn_org` need `geoip.asn`; a `time` matcher has `weekdays` or `hours`, a zone that
+  loads (`Local` is refused: the host's zone is not visible in the configuration),
+  weekdays `mon`…`sun` or ranges `mon-fri`, hours `HH:MM-HH:MM` with start ≠ end; `allow_status` 2xx and `deny_status` 4xx/5xx; URL sources are `https://`
   only; `refresh` ≥ 1m; sizes > 0; `refresh`, `timeout` and `headers` only on URL
   sources.
 - **Restart-only:** `version`, `server.*`, `admin.*`, `log.*` except `log.ip` and
@@ -399,26 +402,37 @@ gatekeeper is a **long-running** process.
   flattening, `#1`, `#2`, …; a rule inserted by `use` is shown as `used/name` or
   `used#n`).
 - Condition: `always`, or a map; all keys must match (AND), list values match if any
-  matches (OR). Combinators `all`, `any`, `not`. Matchers: `list`, `cidr`, `country`,
-  `region`, `city`, `asn`, `header` (`present`, `absent`, `equals`, `prefix`, `regex`
-  (RE2); `equals` compares in
-  constant time). Header names match ignoring case with `-` and `_` alike: CGI, PHP and
-  WSGI backends read `X_Debug` as `X-Debug`, so a deny on one sees the other.
-- GeoIP values are looked up lazily, at most once per request and database, only when a
-  matcher (or the country metric) needs them. An IP without data matches no `country`,
-  `region`, `city` or `asn` value.
+  matches (OR). Combinators `all`, `any`, `not`. Matchers: `list`, `cidr`, `continent`,
+  `country`, `region`, `city`, `asn`, `asn_org`, `header` (`present`, `absent`, `equals`,
+  `prefix`, `suffix`, `contains`, `regex` (RE2); `equals` compares in constant time;
+  values are case-sensitive), `time` (`zone`, `weekdays`, `hours`). Header names match
+  ignoring case with `-` and `_` alike: CGI, PHP and WSGI backends read `X_Debug` as
+  `X-Debug`, so a deny on one sees the other.
+- GeoIP values are looked up lazily, at most once per request and value (country,
+  continent, location, AS number), only when a matcher (or the country metric) needs
+  them. An IP without data matches no `continent`, `country`, `region`, `city`, `asn` or
+  `asn_org` value.
 - `city` names are compared case-insensitively with the English name (`names.en`) and
-  resolved to location IDs when the snapshot is built; a name the database does not know
-  is a warning (the database, not the config, decides which names exist), not an error.
+  resolved to location IDs when the snapshot is built; `asn_org` names are compared
+  whole and case-insensitively with `autonomous_system_organization` and resolved to AS
+  numbers (an `asn` node) the same way. A name the database does not know is a warning
+  (the database, not the config, decides which names exist), not an error.
+- `time` decides at the request's `Time` (`/check`, `gatekeeper check --time`) or, when
+  that is zero, at the snapshot's clock, read once per evaluation and only when a `time`
+  matcher is evaluated. It compiles to the zone (`*time.Location`, loaded once per
+  compile), a weekday bitmask and a bitset of the 1440 minutes of the day; a range
+  whose end is before its start is set over midnight. Weekday and minute are checked
+  independently in the zone's local time, so DST follows the zone.
 - Matchers are compiled into a tree of tagged structs evaluated with a `switch`
   (`node.match(*evalCtx)`): static calls keep the evaluation context on the stack, an
   interface method would make it escape. Lists, CIDRs and the trusted proxies are
-  `bart.Lite`, countries and locations bitsets, AS numbers a sorted slice. The
+  `bart.Lite`, countries, continents, locations and minutes bitsets, AS numbers a sorted
+  slice. The
   evaluation context holds copies of the request fields, not a pointer to the request
   (escape analysis is field-insensitive: the GeoIP interface call would otherwise move
   every caller's request to the heap).
-- Within one condition the matchers run cheapest first: headers, lists and CIDRs, GeoIP,
-  then `all`/`any`/`not`.
+- Within one condition the matchers run cheapest first: headers, lists and CIDRs, `time`,
+  GeoIP, then `all`/`any`/`not`.
 
 ### IP lists
 - Sources: `file` (path) or `url`, each with `max_size` (default 64MiB); URL sources also
@@ -454,13 +468,17 @@ gatekeeper is a **long-running** process.
   file's metadata must match the key. Nothing is bundled or downloaded; an external
   updater replaces the files and the watcher reloads them.
 - Build: every network of the file (`Networks()`), decoding only the needed fields:
-  - Country → `bart.Table[uint16]`, the ISO code packed as two bytes.
-  - City → `bart.Table[uint32]`, an index into a slice of locations (country, region
-    `CC-XXX` from the first subdivision, lowercased English city name).
-  - ASN → `bart.Table[uint32]`, the AS number.
-- `country` uses the Country database when set, else the City database. A network without
-  a `country` takes its `registered_country` (anycast and some provider ranges have only
-  that); a `country` rule therefore also matches those ranges.
+  - Country → `bart.Table` of the ISO code packed as two bytes and the continent
+    (`continent.code`) packed as one.
+  - City → `bart.Table[uint32]`, an index into a slice of locations (country, continent,
+    region `CC-XXX` from the first subdivision, lowercased English city name).
+  - ASN → `bart.Table[uint32]`, the AS number; plus a map of AS number to organisation
+    (`autonomous_system_organization`) and of lowercased organisation to AS numbers, for
+    `asn_org` and `/check`.
+- `country` and `continent` use the Country database when set, else the City database. A
+  network without a `country` takes its `registered_country` (anycast and some provider
+  ranges have only that); a `country` rule therefore also matches those ranges. The
+  continent is the record's own; a network with only a continent has no country.
 - A client address that embeds an IPv4 address — 6to4 (`2002::/16`) or NAT64
   (`64:ff9b::/96`) — is mapped to that IPv4 address before every lookup, so it is located
   by its IPv4 data instead of appearing to have none. IPv4-mapped IPv6 is already unmapped
@@ -484,10 +502,10 @@ endpoint except `/health` answers only requests whose `Host` is an IP address,
 are refused, `http.CrossOriginProtection`):
 - `GET /health`: as above.
 - `GET /metrics`: Prometheus text format.
-- `POST /check`: JSON `{policy, ip, headers}` (body ≤ 64 KiB, unknown fields refused;
-  `policy` and `ip` required) → `{allowed, reason, policy, rule, geo: {country, region,
-  city, asn}}`; the same evaluation as `/verify/{policy}` without peer check; no decision
-  log line.
+- `POST /check`: JSON `{policy, ip, headers, time}` (body ≤ 64 KiB, unknown fields
+  refused; `policy` and `ip` required, `time` RFC 3339, default now) → `{allowed, reason,
+  policy, rule, geo: {continent, country, region, city, asn, asn_org}}`; the same
+  evaluation as `/verify/{policy}` without peer check; no decision log line.
 - `GET /debug/state`: configuration files, policies with their flattened rules, lists with
   IPv4/IPv6 sizes (`Size4`/`Size6`, never by iterating) and per-source status (up,
   entries, last success, last error, error count), GeoIP databases (type, path, build
@@ -576,7 +594,7 @@ time.
   GeoIP databases. Exit 0 valid, 1 invalid.
 - `gatekeeper check`: loads everything like `serve` (URL sources fetched, cache read but
   not written), evaluates one request from flags (`--policy` and `--ip` required, repeated
-  `--header K=V`) and prints
+  `--header K=V`, `--time` RFC 3339, default now) and prints
   the decision. Exit 0 allowed, 2 denied, 1 error.
 - `gatekeeper healthcheck`: GET `/health` of the admin listener (a wildcard address is
   reached on loopback), exit 0 when it answers 200; the image's `HEALTHCHECK`.
@@ -617,6 +635,19 @@ time.
   also gives one lookup per request and database, bitset checks for country sets, and the
   same atomic swap as the lists. Cost: about 1 s build and roughly 100 MB for a City
   file; `bart.Fast` was 2 ns faster for twice the memory and is not used.
+- **Time from the snapshot's clock, read lazily:** a `time` matcher makes the decision
+  depend on more than the request, so the time is an input of `Evaluate` like the
+  headers: `Request.Time` when the caller names one (`/check`, `check --time`, tests),
+  else the injected `util.Clock`, read once per evaluation and only when a `time` node
+  runs; policies without one never read the clock (about 20 ns saved per request).
+  Minutes in a bitset make a lookup one bit test; weekdays and hours are independent
+  (no "Friday 22:00 until Saturday 06:00" span), which keeps the matcher one line to
+  read. Zones are IANA names (the image has tzdata); `Local` is refused.
+- **`asn_org` resolved at compile time, whole names:** organisation names become AS
+  numbers when the snapshot is built, so a request does the one ASN lookup it does for
+  `asn`. Names compare whole (case-insensitive), not as substrings: `Amazon` as a
+  substring would also match unrelated organisations; the exact name is shown by
+  `/check`, and an unknown name is a warning like an unknown city.
 - **One immutable snapshot, one writer:** the request path does one atomic load, no lock.
   The reloader builds the next snapshot completely before the swap, so a reload is all or
   nothing, and rules always fit the lists they reference.

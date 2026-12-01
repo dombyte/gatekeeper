@@ -60,6 +60,22 @@ func TestDecisions(t *testing.T) {
 		{"geo: asn deny before everything", to("geo", "100.112.0.9"), 403},
 		{"geo: nothing matches", to("geo", "100.96.0.9"), 403},
 		{"public policy", to("public", "198.18.0.1"), 200},
+		{"continent", to("places", "100.112.0.1"), 200},
+		{"other continent", to("places", "198.18.0.1"), 403},
+		{"asn_org deny", to("places", "100.96.0.9"), 403},
+		{"no continent data", to("places", "192.0.2.200"), 403},
+		{"header contains", fwd{
+			policy: "agents", xff: "198.18.0.1",
+			headers: map[string]string{"User-Agent": "curl/8.0", "X-Ssl-Client-S-Dn": "CN=a,O=Example"},
+		}, 403},
+		{"header suffix", fwd{
+			policy: "agents", xff: "198.18.0.1",
+			headers: map[string]string{"X-Ssl-Client-S-Dn": "CN=a,O=Example"},
+		}, 200},
+		{"header suffix, other end", fwd{
+			policy: "agents", xff: "198.18.0.1",
+			headers: map[string]string{"X-Ssl-Client-S-Dn": "CN=a,O=Example,C=DE"},
+		}, 403},
 		// Every policy is callable, also the building block baseline; the rules of a
 		// policy are not.
 		{"building block: passes, then default deny", to("baseline", "100.64.1.1"), 403},
@@ -143,6 +159,24 @@ func TestAdmin(t *testing.T) {
 	assert.Equal(t, "DE", check.Geo.Country)
 	assert.Equal(t, "DE-BY", check.Geo.Region)
 	assert.Equal(t, uint32(3320), check.Geo.ASN)
+	status, body = e.adminDo(http.MethodPost, "/check",
+		`{"policy":"places","ip":"100.96.0.9"}`, true)
+	require.Equal(t, 200, status, body)
+	assert.JSONEq(t, `{"allowed":false,"reason":"rule","policy":"places","rule":"hoster",`+
+		`"geo":{"continent":"EU","country":"DE","region":"DE-HE","city":"frankfurt",`+
+		`"asn":64501,"asn_org":"Example Hosting GmbH"}}`, body)
+	for at, allowed := range map[string]bool{
+		"2026-11-16T09:00:00+01:00": true,  // Monday
+		"2026-11-16T07:59:00Z":      true,  // 08:59 in Berlin
+		"2026-11-16T18:00:00+01:00": false, // end excluded
+		"2026-11-21T10:00:00+01:00": false, // Saturday
+	} {
+		status, body = e.adminDo(http.MethodPost, "/check",
+			`{"policy":"hours","ip":"100.64.1.1","time":"`+at+`"}`, true)
+		require.Equal(t, 200, status, body)
+		decode(t, body, &check)
+		assert.Equal(t, allowed, check.Allowed, at)
+	}
 	status, _ = e.adminDo(http.MethodPost, "/check",
 		`{"policy":"geo","ip":"1.2.3.4","path":"/"}`, true)
 	assert.Equal(t, 400, status, "unknown fields (also the removed path) are refused")
@@ -161,7 +195,7 @@ func TestAdmin(t *testing.T) {
 		GeoIP []struct{ Kind string }
 	}
 	decode(t, body, &state)
-	assert.Len(t, state.Policies, 6)
+	assert.Len(t, state.Policies, 9)
 	assert.Len(t, state.GeoIP, 3)
 
 	assert.Equal(t, 1.0, e.metric(`gatekeeper_requests_total{decision="deny",`+
@@ -173,7 +207,7 @@ func TestAdmin(t *testing.T) {
 	assert.Equal(t, 1.0, e.metric(`gatekeeper_list_entries{family="ipv4",list="admins"}`))
 	assert.Equal(t, 2.0, e.metric(`gatekeeper_list_entries{family="ipv4",list="blocklist"}`))
 	assert.Equal(t, 1.0, e.metric("gatekeeper_last_reload_successful"))
-	assert.Equal(t, 6.0, e.metric("gatekeeper_policies"))
+	assert.Equal(t, 9.0, e.metric("gatekeeper_policies"))
 
 	_, err := p.stop()
 	require.NoError(t, err)
@@ -362,6 +396,14 @@ func TestCLI(t *testing.T) {
 	code, out = e.run("check", "--policy", "api", "--ip", "198.18.0.1",
 		"--header", "X-Api-Key="+apiKey)
 	assert.Equal(t, 0, code, out)
+	code, out = e.run("check", "--policy", "hours", "--ip", "100.64.1.1",
+		"--time", "2026-11-16T09:00:00+01:00")
+	assert.Equal(t, 0, code, out)
+	code, out = e.run("check", "--policy", "hours", "--ip", "100.64.1.1",
+		"--time", "2026-11-15T09:00:00+01:00")
+	assert.Equal(t, 2, code, "Sunday: "+out)
+	code, out = e.run("check", "--policy", "hours", "--ip", "100.64.1.1", "--time", "noon")
+	assert.Equal(t, 1, code, "an invalid time: "+out)
 	code, out = e.run("check", "--ip", "198.18.0.1")
 	assert.Equal(t, 1, code, "--policy is required: "+out)
 	code, out = e.run("check", "--policy", "shop", "--ip", "100.64.1.1", "--host", "x")

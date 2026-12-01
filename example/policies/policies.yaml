@@ -28,16 +28,29 @@
 #   not: condition           the condition does not match
 #   list: [names]            client IP is in one of the named lists
 #   cidr: [ranges]           client IP is in one of the ranges
+#   continent: [EU]          AF, AN, AS, EU, NA, OC, SA (needs geoip.country or geoip.city)
 #   country: [DE, AT]        ISO 3166-1 alpha-2 (needs geoip.country or geoip.city)
 #   region: [DE-BY]          ISO 3166-2 (needs geoip.city)
 #   city: [Munich]           English city name, case-insensitive (needs geoip.city)
 #   asn: [3320]              autonomous system number (needs geoip.asn)
+#   asn_org: [Example GmbH]  AS organisation, whole name, case-insensitive (needs geoip.asn)
 #   header:                  all listed headers must match
-#     X-Api-Key: present     present | absent | {equals: [..]} | {prefix: [..]} | {regex: ..}
-# An IP without GeoIP data has no country/region/city/asn: those matchers do not match
-# it, so `not: {country: [DE]}` does match it.
+#     X-Api-Key: present     present | absent | {equals: [..]} | {prefix: [..]} |
+#                            {suffix: [..]} | {contains: [..]} | {regex: ..}
+#   time:                    the time of the decision
+#     zone: Europe/Berlin    IANA time zone (default UTC)
+#     weekdays: [mon-fri]    days or ranges of days: mon tue wed thu fri sat sun
+#     hours: [08:00-18:00]   HH:MM-HH:MM, end excluded; 22:00-06:00 runs over midnight
+# An IP without GeoIP data has no continent/country/region/city/asn: those matchers do
+# not match it, so `not: {country: [DE]}` does match it.
+# `city` and `asn_org` names are looked up in the database when the policy is loaded; a
+# name it does not know is a warning, and the matcher matches nothing for that name.
+# `gatekeeper check` and POST /check show the continent, country, region, city, AS
+# number and organisation of an IP, so the exact names can be copied from there.
 # Header names are matched ignoring case, '-' and '_' alike (X_Api_Key is
-# X-Api-Key, as for CGI and PHP backends).
+# X-Api-Key, as for CGI and PHP backends); values are case-sensitive.
+# `time` checks weekdays and hours independently in its zone: with weekdays [fri] and
+# hours [22:00-06:00], Friday 23:00 matches, Saturday 02:00 does not.
 
 policies:
   # A building block: the blocklist and geo-blocking. Called on its own it only denies,
@@ -78,10 +91,43 @@ policies:
         header:
           X-Api-Key: { equals: ["${API_KEY}"] }
 
-  # Internal tools: office and admins, but never from one network or one city.
+  # Internal tools: office and admins, but never from one network, one hosting
+  # provider or one city.
   internal:
-    - deny: { any: [{ asn: [64496] }, { city: [Frankfurt] }] }
+    - deny:
+        any:
+          - asn: [64496]
+          - asn_org: ["Example Hosting GmbH"]
+          - city: [Frankfurt]
     - use: office-staff
+
+  # Support desk: the office during working hours in Berlin; admins at any time.
+  # Clients with a certificate of the company (the proxy passes the subject).
+  support:
+    - name: admins
+      allow: { list: admins }
+    - name: office-hours
+      allow:
+        list: office
+        time:
+          zone: Europe/Berlin
+          weekdays: [mon-fri]
+          hours: ["08:00-12:00", "13:00-18:00"]
+    - name: company-cert
+      allow:
+        header:
+          X-Ssl-Client-S-Dn: { suffix: [",O=Example Corp,C=DE"] }
+
+  # Downloads: all of Europe (not only the DACH countries of baseline), without the
+  # blocklist and without scripted clients.
+  downloads:
+    - name: blocklist
+      deny: { list: blocklist }
+    - name: no-scripts
+      deny:
+        header:
+          User-Agent: { contains: ["curl/", "Wget/", "python-requests/"] }
+    - allow: { continent: [EU] }
 
   # Regional services: baseline, then two German states.
   regional:

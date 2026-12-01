@@ -19,6 +19,8 @@ const recordSize = 24
 type Network struct {
 	// CIDR is the network.
 	CIDR string
+	// Continent is the continent code (Country and City databases).
+	Continent string
 	// Country is the ISO country code (Country and City databases).
 	Country string
 	// Region is the subdivision code without the country (City databases).
@@ -27,6 +29,8 @@ type Network struct {
 	City string
 	// ASN is the AS number (ASN databases).
 	ASN uint32
+	// ASNOrg is the organisation of the AS (ASN databases).
+	ASNOrg string
 }
 
 // Write creates a database of the given type (e.g. "GeoLite2-City") with networks in
@@ -63,6 +67,9 @@ func Write(t testing.TB, dbType string, networks []Network) string {
 // record builds the data of one network in the GeoLite2 layout.
 func record(n Network) mmdbtype.Map {
 	m := mmdbtype.Map{}
+	if n.Continent != "" {
+		m["continent"] = mmdbtype.Map{"code": mmdbtype.String(n.Continent)}
+	}
 	if n.Country != "" {
 		m["country"] = mmdbtype.Map{"iso_code": mmdbtype.String(n.Country)}
 	}
@@ -74,6 +81,9 @@ func record(n Network) mmdbtype.Map {
 	}
 	if n.ASN != 0 {
 		m["autonomous_system_number"] = mmdbtype.Uint32(n.ASN)
+	}
+	if n.ASNOrg != "" {
+		m["autonomous_system_organization"] = mmdbtype.String(n.ASNOrg)
 	}
 	return m
 }

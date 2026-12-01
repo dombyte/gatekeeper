@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/rs/zerolog"
 
@@ -116,6 +117,8 @@ type CheckRequest struct {
 	Policy  string            `json:"policy"`
 	IP      string            `json:"ip"`
 	Headers map[string]string `json:"headers"`
+	// Time is the time to decide at (RFC 3339) for time matchers; empty means now.
+	Time string `json:"time"`
 }
 
 // CheckResponse is the answer of POST /check.
@@ -163,10 +166,11 @@ func Evaluate(s *policy.Snapshot, req *policy.Request, name string) CheckRespons
 var (
 	errCheckPolicy = errors.New("policy: required")
 	errCheckIP     = errors.New("ip: not an IP address")
+	errCheckTime   = errors.New("time: not an RFC 3339 time (2026-11-16T09:00:00+01:00)")
 )
 
 // CheckRequestFor validates a check request: a policy name and a client address are
-// required.
+// required, a time is optional.
 func CheckRequestFor(in *CheckRequest) (*policy.Request, error) {
 	if in.Policy == "" {
 		return nil, errCheckPolicy
@@ -176,6 +180,11 @@ func CheckRequestFor(in *CheckRequest) (*policy.Request, error) {
 		return nil, err
 	}
 	req := &policy.Request{IP: ip, Header: http.Header{}}
+	if in.Time != "" {
+		if req.Time, err = time.Parse(time.RFC3339, in.Time); err != nil {
+			return nil, errCheckTime
+		}
+	}
 	for k, v := range in.Headers {
 		req.Header.Set(k, v)
 	}

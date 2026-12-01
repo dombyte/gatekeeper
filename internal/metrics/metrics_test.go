@@ -29,6 +29,9 @@ func (noGeo) Location(netip.Addr) (uint32, bool)           { return 0, false }
 func (noGeo) LocationCount() int                           { return 0 }
 func (noGeo) LocationInfo(uint32) (uint16, string, string) { return 0, "", "" }
 func (noGeo) ASN(netip.Addr) (uint32, bool)                { return 0, false }
+func (noGeo) Continent(netip.Addr) (uint8, bool)           { return 0, false }
+func (noGeo) ASNOrg(uint32) string                         { return "" }
+func (noGeo) ASNsOfOrg(string) []uint32                    { return nil }
 
 func snapshot(t *testing.T, policies string) *policy.Snapshot {
 	t.Helper()
@@ -37,7 +40,7 @@ func snapshot(t *testing.T, policies string) *policy.Snapshot {
 		policies), 0o600))
 	cfg, err := config.Load(path, func(string) string { return "" })
 	require.NoError(t, err)
-	s, _, err := policy.Compile(cfg, map[string]*bart.Lite{}, noGeo{})
+	s, _, err := policy.Compile(cfg, map[string]*bart.Lite{}, policy.Deps{Geo: noGeo{}, Clock: clocktest.New(time.Unix(0, 0))})
 	require.NoError(t, err)
 	return s
 }
@@ -175,7 +178,7 @@ func BenchmarkDecision(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	s, _, err := policy.Compile(cfg, nil, noGeo{})
+	s, _, err := policy.Compile(cfg, nil, policy.Deps{Geo: noGeo{}, Clock: clocktest.New(time.Unix(0, 0))})
 	if err != nil {
 		b.Fatal(err)
 	}

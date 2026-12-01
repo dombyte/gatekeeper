@@ -24,17 +24,27 @@ func country(t *testing.T, d *Data, addr string) string {
 	return util.UnpackCountry(c)
 }
 
+func continent(t *testing.T, d *Data, addr string) string {
+	t.Helper()
+	c, ok := d.Continent(ip(addr))
+	if !ok {
+		return ""
+	}
+	return util.UnpackContinent(c)
+}
+
 func TestLoadCountry(t *testing.T) {
 	t.Parallel()
 	path := geoiptest.Write(t, "GeoLite2-Country", []geoiptest.Network{
-		{CIDR: "192.0.2.0/24", Country: "DE"},
+		{CIDR: "192.0.2.0/24", Country: "DE", Continent: "EU"},
 		{CIDR: "198.51.100.0/24", Country: "AT"},
-		{CIDR: "2001:db8::/32", Country: "CH"},
-		{CIDR: "203.0.113.0/24"}, // no country
+		{CIDR: "2001:db8::/32", Country: "CH", Continent: "EU"},
+		{CIDR: "203.0.113.0/24"},                 // no data
+		{CIDR: "100.64.0.0/24", Continent: "AS"}, // continent only (anycast)
 	})
 	db, err := LoadCountry(path)
 	require.NoError(t, err)
-	assert.Equal(t, 3, db.info.Networks)
+	assert.Equal(t, 4, db.info.Networks)
 	assert.Equal(t, "GeoLite2-Country", db.info.DatabaseType)
 	assert.WithinDuration(t, time.Now(), db.info.BuildTime, time.Hour)
 	d := NewData(db, nil, nil)
@@ -44,6 +54,12 @@ func TestLoadCountry(t *testing.T) {
 	assert.Equal(t, "CH", country(t, d, "2001:db8::5"))
 	assert.Empty(t, country(t, d, "203.0.113.1"))
 	assert.Empty(t, country(t, d, "10.0.0.1"))
+	assert.Empty(t, country(t, d, "100.64.0.1"), "a continent alone is no country")
+	assert.Equal(t, "EU", continent(t, d, "192.0.2.9"))
+	assert.Equal(t, "EU", continent(t, d, "2001:db8::5"))
+	assert.Equal(t, "AS", continent(t, d, "100.64.0.1"))
+	assert.Empty(t, continent(t, d, "198.51.100.1"), "a country alone is no continent")
+	assert.Empty(t, continent(t, d, "10.0.0.1"))
 	_, ok := d.Location(ip("192.0.2.9"))
 	assert.False(t, ok)
 	_, ok = d.ASN(ip("192.0.2.9"))
@@ -55,8 +71,8 @@ func TestLoadCountry(t *testing.T) {
 func TestLoadCity(t *testing.T) {
 	t.Parallel()
 	path := geoiptest.Write(t, "GeoLite2-City", []geoiptest.Network{
-		{CIDR: "192.0.2.0/25", Country: "DE", Region: "BY", City: "Munich"},
-		{CIDR: "192.0.2.128/25", Country: "DE", Region: "BY", City: "Munich"},
+		{CIDR: "192.0.2.0/25", Continent: "EU", Country: "DE", Region: "BY", City: "Munich"},
+		{CIDR: "192.0.2.128/25", Continent: "EU", Country: "DE", Region: "BY", City: "Munich"},
 		{CIDR: "198.51.100.0/24", Country: "DE", Region: "HE", City: "Frankfurt am Main"},
 		{CIDR: "203.0.113.0/24", Country: "FR"},
 	})
@@ -66,8 +82,11 @@ func TestLoadCity(t *testing.T) {
 	assert.Len(t, d.Locations(), 3, "identical records share one location")
 	id, ok := d.Location(ip("192.0.2.200"))
 	require.True(t, ok)
-	assert.Equal(t, Location{Country: pack("DE"), Region: "DE-BY", City: "munich"},
+	eu, _ := util.PackContinent("EU")
+	assert.Equal(t, Location{Country: pack("DE"), Continent: eu, Region: "DE-BY", City: "munich"},
 		d.Locations()[id])
+	assert.Equal(t, "EU", continent(t, d, "192.0.2.1"), "continent from the city database")
+	assert.Empty(t, continent(t, d, "203.0.113.1"))
 	assert.Equal(t, "DE", country(t, d, "198.51.100.1"), "country from the city database")
 	assert.Equal(t, "FR", country(t, d, "203.0.113.1"))
 	assert.Equal(t, KindCity, d.Infos()[0].Kind)
@@ -81,7 +100,9 @@ func TestLoadCity(t *testing.T) {
 func TestLoadASN(t *testing.T) {
 	t.Parallel()
 	path := geoiptest.Write(t, "GeoLite2-ASN", []geoiptest.Network{
-		{CIDR: "192.0.2.0/24", ASN: 64496},
+		{CIDR: "192.0.2.0/24", ASN: 64496, ASNOrg: "Example Hosting GmbH"},
+		{CIDR: "198.51.100.0/24", ASN: 64511, ASNOrg: "Example Hosting GmbH"},
+		{CIDR: "203.0.113.0/24", ASN: 64500},
 	})
 	db, err := LoadASN(path)
 	require.NoError(t, err)
@@ -89,6 +110,12 @@ func TestLoadASN(t *testing.T) {
 	n, ok := d.ASN(ip("192.0.2.1"))
 	require.True(t, ok)
 	assert.Equal(t, uint32(64496), n)
+	assert.Equal(t, "Example Hosting GmbH", d.ASNOrg(64496))
+	assert.Empty(t, d.ASNOrg(64500), "an AS without organisation")
+	assert.Equal(t, []uint32{64496, 64511}, d.ASNsOfOrg("example hosting GMBH"))
+	assert.Nil(t, d.ASNsOfOrg("Example Hosting"), "names are compared whole")
+	assert.Nil(t, NewData(nil, nil, nil).ASNsOfOrg("Example Hosting GmbH"))
+	assert.Empty(t, NewData(nil, nil, nil).ASNOrg(64496))
 	assert.False(t, d.HasCountry())
 	_, ok = d.Country(ip("192.0.2.1"))
 	assert.False(t, ok)

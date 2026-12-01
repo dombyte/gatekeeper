@@ -7,6 +7,7 @@ package policy
 import (
 	"net/http"
 	"net/netip"
+	"time"
 
 	"github.com/dombyte/gatekeeper/internal/util"
 )
@@ -70,6 +71,9 @@ type Request struct {
 	IP netip.Addr
 	// Header holds the headers of the original request (canonical keys).
 	Header http.Header
+	// Time is the time to decide at (time matchers); zero means now, read from the
+	// snapshot's clock only when a time matcher is evaluated.
+	Time time.Time
 }
 
 // Decision is the result of an evaluation. Policy and Rule point into the snapshot and
@@ -107,14 +111,17 @@ type Rule struct {
 }
 
 // GeoLookup provides the GeoIP data (implemented by geoip.Data). Methods report false
-// when there is no data or no database.
+// (or return nothing) when there is no data or no database.
 type GeoLookup interface {
 	Country(ip netip.Addr) (uint16, bool)
+	Continent(ip netip.Addr) (uint8, bool)
 	HasCountry() bool
 	Location(ip netip.Addr) (uint32, bool)
 	LocationCount() int
 	LocationInfo(id uint32) (country uint16, region, city string)
 	ASN(ip netip.Addr) (uint32, bool)
+	ASNOrg(asn uint32) string
+	ASNsOfOrg(name string) []uint32
 }
 
 // Snapshot is a compiled, immutable policy. It is safe for concurrent use.
@@ -122,6 +129,7 @@ type Snapshot struct {
 	policies []*Policy
 	byName   map[string]*Policy
 	geo      GeoLookup
+	clock    util.Clock
 	rules    int
 }
 
@@ -137,7 +145,7 @@ func (s *Snapshot) Evaluate(policy string, r *Request) Decision {
 	p := s.byName[policy]
 	// The fields are copied: an interface call on geo leaks the context's contents, and a
 	// pointer to r there would move every caller's request to the heap.
-	c := evalCtx{ip: r.IP, header: r.Header, geo: s.geo}
+	c := evalCtx{ip: r.IP, header: r.Header, at: r.Time, geo: s.geo, clock: s.clock}
 	d := Decision{Reason: ReasonUnknownPolicy}
 	if p != nil {
 		d = Decision{Reason: ReasonDefaultDeny, Policy: p}
@@ -158,24 +166,47 @@ func (s *Snapshot) Evaluate(policy string, r *Request) Decision {
 	return d
 }
 
-// evalCtx carries one evaluation; GeoIP values are looked up at most once.
+// evalCtx carries one evaluation; GeoIP values and the time are looked up at most once.
 type evalCtx struct {
-	ip         netip.Addr
-	header     http.Header
-	geo        GeoLookup
-	looked     uint8
-	countryVal uint16
-	locVal     uint32
-	asnVal     uint32
-	found      uint8
+	ip           netip.Addr
+	header       http.Header
+	at           time.Time // zero until needed, unless the request names a time
+	geo          GeoLookup
+	clock        util.Clock
+	looked       uint8
+	countryVal   uint16
+	continentVal uint8
+	locVal       uint32
+	asnVal       uint32
+	found        uint8
 }
 
 // Bits of evalCtx.looked and evalCtx.found.
 const (
 	geoCountry uint8 = 1 << iota
+	geoContinent
 	geoLocation
 	geoASN
 )
+
+// now returns the time of the decision, reading the clock the first time.
+func (c *evalCtx) now() time.Time {
+	if c.at.IsZero() {
+		c.at = c.clock.Now()
+	}
+	return c.at
+}
+
+// continent returns the packed continent of the client IP.
+func (c *evalCtx) continent() (uint8, bool) {
+	if c.looked&geoContinent == 0 {
+		c.looked |= geoContinent
+		if v, ok := c.geo.Continent(c.ip); ok {
+			c.continentVal, c.found = v, c.found|geoContinent
+		}
+	}
+	return c.continentVal, c.found&geoContinent != 0
+}
 
 // country returns the packed country of the client IP.
 func (c *evalCtx) country() (uint16, bool) {
@@ -212,21 +243,28 @@ func (c *evalCtx) asn() (uint32, bool) {
 
 // GeoInfo is the GeoIP data of an address, for /check and debugging.
 type GeoInfo struct {
-	Country string `json:"country,omitempty"`
-	Region  string `json:"region,omitempty"`
-	City    string `json:"city,omitempty"`
-	ASN     uint32 `json:"asn,omitempty"`
+	Continent string `json:"continent,omitempty"`
+	Country   string `json:"country,omitempty"`
+	Region    string `json:"region,omitempty"`
+	City      string `json:"city,omitempty"`
+	ASN       uint32 `json:"asn,omitempty"`
+	ASNOrg    string `json:"asn_org,omitempty"`
 }
 
 // Geo returns the GeoIP data of ip (empty fields where there is none).
 func (s *Snapshot) Geo(ip netip.Addr) GeoInfo {
 	var g GeoInfo
+	if c, ok := s.geo.Continent(ip); ok {
+		g.Continent = util.UnpackContinent(c)
+	}
 	if c, ok := s.geo.Country(ip); ok {
 		g.Country = util.UnpackCountry(c)
 	}
 	if id, ok := s.geo.Location(ip); ok {
 		_, g.Region, g.City = s.geo.LocationInfo(id)
 	}
-	g.ASN, _ = s.geo.ASN(ip)
+	if n, ok := s.geo.ASN(ip); ok {
+		g.ASN, g.ASNOrg = n, s.geo.ASNOrg(n)
+	}
 	return g
 }

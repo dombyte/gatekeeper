@@ -105,6 +105,8 @@ func (c *cli) checkCommand() *cobra.Command {
 	f.StringVar(&in.Policy, "policy", "", "policy to decide by, as in /verify/<policy> (required)")
 	f.StringVar(&in.IP, "ip", "", "client IP address (required)")
 	f.StringArrayVar(&headers, "header", nil, "request header Name=value (repeatable)")
+	f.StringVar(&in.Time, "time", "",
+		"time to decide at, RFC 3339 (2026-11-16T09:00:00+01:00); default now")
 	for _, name := range []string{"policy", "ip"} {
 		_ = cmd.MarkFlagRequired(name) //nolint:errcheck // the flags exist
 	}

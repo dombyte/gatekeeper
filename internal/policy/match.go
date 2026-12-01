@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/gaissmai/bart"
 
@@ -26,7 +27,9 @@ const (
 	kindCountry
 	kindLocation
 	kindASN
+	kindContinent
 	kindHeader
+	kindTime
 )
 
 // Header match modes.
@@ -35,6 +38,8 @@ const (
 	headerAbsent
 	headerEquals
 	headerPrefix
+	headerSuffix
+	headerContains
 	headerRegex
 )
 
@@ -43,12 +48,16 @@ type node struct {
 	kind     kind
 	children []*node
 	tables   []*bart.Lite
-	bits     []uint64 // countries (by util.CountryIndex) or location IDs
-	numbers  []uint32 // sorted AS numbers
-	strs     []string // header values (equals, prefix)
-	regexes  []*regexp.Regexp
-	header   string // canonical header name
-	mode     uint8  // header match mode
+	// bits holds countries (by util.CountryIndex), continents (util.PackContinent),
+	// location IDs or the minutes of the day of a time matcher.
+	bits    []uint64
+	numbers []uint32 // sorted AS numbers
+	strs    []string // header values (equals, prefix, suffix, contains)
+	regexes []*regexp.Regexp
+	header  string         // canonical header name
+	zone    *time.Location // time zone of a time matcher
+	mode    uint8          // header match mode
+	days    uint8          // weekdays of a time matcher, bits by time.Weekday
 }
 
 // match reports whether the request of c matches n.
@@ -60,8 +69,12 @@ func (n *node) match(c *evalCtx) bool {
 		return n.matchLogic(c)
 	case kindLists, kindCIDR:
 		return n.matchTables(c)
-	case kindCountry, kindLocation, kindASN:
+	case kindCountry, kindContinent:
+		return n.matchPlace(c)
+	case kindLocation, kindASN:
 		return n.matchGeo(c)
+	case kindTime:
+		return n.matchTime(c)
 	default:
 		return n.matchHeader(c)
 	}
@@ -99,20 +112,36 @@ func (n *node) matchTables(c *evalCtx) bool {
 	return false
 }
 
-// matchGeo checks the country, location or AS number of the client IP.
-func (n *node) matchGeo(c *evalCtx) bool {
-	switch n.kind {
-	case kindCountry:
+// matchPlace checks the country or continent of the client IP.
+func (n *node) matchPlace(c *evalCtx) bool {
+	if n.kind == kindCountry {
 		code, ok := c.country()
 		return ok && hasBit(n.bits, util.CountryIndex(code))
-	case kindLocation:
+	}
+	continent, ok := c.continent()
+	return ok && hasBit(n.bits, int(continent))
+}
+
+// matchGeo checks the location or AS number of the client IP.
+func (n *node) matchGeo(c *evalCtx) bool {
+	if n.kind == kindLocation {
 		id, ok := c.location()
 		return ok && hasBit(n.bits, int(id))
-	default:
-		asn, ok := c.asn()
-		_, found := slices.BinarySearch(n.numbers, asn)
-		return ok && found
 	}
+	asn, ok := c.asn()
+	_, found := slices.BinarySearch(n.numbers, asn)
+	return ok && found
+}
+
+// matchTime checks the weekday and the minute of the day of the decision time in the
+// matcher's zone.
+func (n *node) matchTime(c *evalCtx) bool {
+	t := c.now().In(n.zone)
+	if n.days&(1<<t.Weekday()) == 0 {
+		return false
+	}
+	h, m, _ := t.Clock()
+	return hasBit(n.bits, h*minutesPerHour+m)
 }
 
 // matchHeader checks one header of the request; any of its values may match. Names that
@@ -192,7 +221,8 @@ func foldHeaderByte(c byte) byte {
 	}
 }
 
-// matchHeaderValue checks one header value against equals, prefix or regex.
+// matchHeaderValue checks one header value against equals, prefix, suffix, contains or
+// regex.
 func (n *node) matchHeaderValue(v string) bool {
 	switch n.mode {
 	case headerEquals:
@@ -203,15 +233,24 @@ func (n *node) matchHeaderValue(v string) bool {
 		}
 		return matched
 	case headerPrefix:
-		for _, p := range n.strs {
-			if strings.HasPrefix(v, p) {
-				return true
-			}
-		}
-		return false
+		return matchAnyString(n.strs, v, strings.HasPrefix)
+	case headerSuffix:
+		return matchAnyString(n.strs, v, strings.HasSuffix)
+	case headerContains:
+		return matchAnyString(n.strs, v, strings.Contains)
 	default:
 		return matchAnyRegex(n.regexes, v)
 	}
+}
+
+// matchAnyString reports whether match(s, w) holds for any w of want.
+func matchAnyString(want []string, s string, match func(s, w string) bool) bool {
+	for _, w := range want {
+		if match(s, w) {
+			return true
+		}
+	}
+	return false
 }
 
 // matchAnyRegex reports whether any of res matches s.
@@ -240,6 +279,12 @@ func constantTimeEqual(a, b string) bool {
 const (
 	wordShift = 6
 	wordMask  = 1<<wordShift - 1
+)
+
+// Time of day: the bits of a time matcher are the minutes of the day.
+const (
+	minutesPerHour = 60
+	allWeekdays    = 1<<7 - 1
 )
 
 // hasBit reports whether bit i is set.

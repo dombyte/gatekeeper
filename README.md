@@ -2,7 +2,8 @@
 
 Gatekeeper is a **forward-auth decision service**. Your reverse proxy (Traefik, nginx,
 Caddy) asks it for every request whether the request may pass; gatekeeper answers allow
-or deny from the client IP, IP lists, GeoIP (country, region, city, ASN) and headers.
+or deny from the client IP, IP lists, GeoIP (continent, country, region, city, ASN and
+AS organisation), headers and the time of day.
 
 - **The proxy names the route:** every protected location or router calls
   `/verify/<policy>`. Which host and path use which policy is the proxy's configuration;
@@ -72,14 +73,30 @@ matches if any value matches (OR).
 |---|---|---|
 | `list` | `list: [admins, office]` | client IP in a named list |
 | `cidr` | `cidr: [10.0.0.0/8, 2001:db8::/32]` | inline ranges |
+| `continent` | `continent: [EU]` | `AF`, `AN`, `AS`, `EU`, `NA`, `OC`, `SA`; needs `geoip.country` or `geoip.city` |
 | `country` | `country: [DE, AT]` | ISO 3166-1; needs `geoip.country` or `geoip.city` |
 | `region` | `region: [DE-BY]` | ISO 3166-2; needs `geoip.city` |
 | `city` | `city: [Munich]` | English name, case-insensitive; needs `geoip.city` |
 | `asn` | `asn: [3320]` | needs `geoip.asn` |
-| `header` | `header: { X-Api-Key: { equals: ["${API_KEY}"] } }` | `present`, `absent`, `equals` (constant time), `prefix`, `regex` |
+| `asn_org` | `asn_org: ["Example Hosting GmbH"]` | AS organisation, whole name, case-insensitive; needs `geoip.asn` |
+| `header` | `header: { X-Api-Key: { equals: ["${API_KEY}"] } }` | `present`, `absent`, `equals` (constant time), `prefix`, `suffix`, `contains`, `regex` |
+| `time` | `time: { zone: Europe/Berlin, weekdays: [mon-fri], hours: ["08:00-18:00"] }` | time of the decision; see below |
 | `all` / `any` / `not` | `not: { country: [DE] }` | combine conditions |
 
-An IP without GeoIP data matches no `country`, `region`, `city` or `asn`. There are no
+An IP without GeoIP data matches no `continent`, `country`, `region`, `city`, `asn` or
+`asn_org`. `city` and `asn_org` names are resolved when the policy is loaded; a name the
+database does not know is logged as a warning and matches nothing (`gatekeeper check`
+and `/check` print the names the database has for an IP). Header values are compared
+case-sensitively.
+
+`time` matches the time of the decision in `zone` (an IANA name, default UTC):
+`weekdays` are days or ranges (`mon`, `mon-fri`, `fri-mon`), `hours` are ranges
+`HH:MM-HH:MM` with the end excluded, and a range like `22:00-06:00` runs over midnight.
+Weekday and hours are checked independently: weekdays `[fri]` with hours
+`[22:00-06:00]` matches Friday 23:00, not Saturday 02:00. Daylight saving time follows
+the zone. `/check` and `gatekeeper check --time` decide at a given time.
+
+There are no
 matchers on the host, path or method of the original request: the proxy decides those
 by which policy it calls (and restricts methods itself, e.g. nginx `limit_except`).
 
@@ -298,7 +315,7 @@ requests to an IP address, `localhost` or a name without dots such as `gatekeepe
 |---|---|
 | `GET /health` | as above |
 | `GET /metrics` | Prometheus metrics |
-| `POST /check` | `{"policy": "admin", "ip": "192.0.2.1", "headers": {"X-Api-Key": "…"}}` → decision, policy, rule and GeoIP data |
+| `POST /check` | `{"policy": "admin", "ip": "192.0.2.1", "headers": {"X-Api-Key": "…"}, "time": "2026-11-16T09:00:00+01:00"}` (`headers` and `time` optional, default now) → decision, policy, rule and GeoIP data |
 | `GET /debug/state` | policies and their rules, lists with sizes and source status, GeoIP databases, last reload |
 | `POST /reload` | reload now (and refetch remote lists) |
 
@@ -316,7 +333,8 @@ dates (alert on stale files); reload results and pending restarts. The full list
 ```bash
 gatekeeper serve                         # run (SIGINT/SIGTERM: graceful stop within 15 s)
 gatekeeper validate                      # check the config, print policies and lists
-gatekeeper check --policy admin --ip 192.0.2.1 [--header K=V]  # exit 0 allow, 2 deny
+gatekeeper check --policy admin --ip 192.0.2.1 [--header K=V] [--time RFC3339]
+                                         # exit 0 allow, 2 deny
 gatekeeper healthcheck                   # used by the image's HEALTHCHECK
 gatekeeper version
 ```
@@ -340,7 +358,8 @@ gatekeeper version
 - A `header` matcher may not name the host or a hop-by-hop/`Upgrade` header: the proxy
   does not forward those on the auth request, so such a rule would be dead.
 - GeoIP locates a client reaching an IPv6 service over 6to4 or NAT64 by its embedded IPv4
-  address. An address the database has no data for still matches no `country`/`asn`, so a
+  address. An address the database has no data for still matches no `country`/`asn`
+  (nor `continent`, `asn_org`), so a
   `deny: {country: […]}` allow-list does not cover unknown addresses; prefer
   `deny: {not: {country: […]}}` to deny what you cannot place.
 - Header matchers treat `X-Api-Key` and `X_Api_Key` as one header (CGI, PHP and WSGI

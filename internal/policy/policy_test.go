@@ -5,7 +5,9 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/gaissmai/bart"
 	"github.com/stretchr/testify/assert"
@@ -13,14 +15,17 @@ import (
 
 	"github.com/dombyte/gatekeeper/internal/config"
 	"github.com/dombyte/gatekeeper/internal/util"
+	"github.com/dombyte/gatekeeper/internal/util/clocktest"
 )
 
 // fakeGeo is a GeoLookup backed by maps.
 type fakeGeo struct {
-	countries map[netip.Addr]string
-	locations map[netip.Addr]uint32
-	infos     []struct{ country, region, city string }
-	asns      map[netip.Addr]uint32
+	countries  map[netip.Addr]string
+	continents map[netip.Addr]string
+	locations  map[netip.Addr]uint32
+	infos      []struct{ country, region, city string }
+	asns       map[netip.Addr]uint32
+	orgs       map[uint32]string
 }
 
 func (g *fakeGeo) Country(ip netip.Addr) (uint16, bool) {
@@ -29,6 +34,14 @@ func (g *fakeGeo) Country(ip netip.Addr) (uint16, bool) {
 		return 0, false
 	}
 	return util.PackCountry(c)
+}
+
+func (g *fakeGeo) Continent(ip netip.Addr) (uint8, bool) {
+	c, ok := g.continents[ip]
+	if !ok {
+		return 0, false
+	}
+	return util.PackContinent(c)
 }
 func (g *fakeGeo) HasCountry() bool { return g.countries != nil }
 func (g *fakeGeo) Location(ip netip.Addr) (uint32, bool) {
@@ -46,6 +59,16 @@ func (g *fakeGeo) ASN(ip netip.Addr) (uint32, bool) {
 	n, ok := g.asns[ip]
 	return n, ok
 }
+func (g *fakeGeo) ASNOrg(asn uint32) string { return g.orgs[asn] }
+func (g *fakeGeo) ASNsOfOrg(name string) []uint32 {
+	var out []uint32
+	for n, org := range g.orgs {
+		if strings.EqualFold(org, name) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
 
 var (
 	ipAdmin   = netip.MustParseAddr("192.0.2.10")
@@ -53,6 +76,7 @@ var (
 	ipOther   = netip.MustParseAddr("203.0.113.5")
 	ipRU      = netip.MustParseAddr("203.0.113.77")
 	ipV6      = netip.MustParseAddr("2001:db8::1")
+	ipHost    = netip.MustParseAddr("203.0.113.200")
 )
 
 func testGeo() *fakeGeo {
@@ -60,12 +84,27 @@ func testGeo() *fakeGeo {
 		countries: map[netip.Addr]string{
 			ipAdmin: "DE", ipBlocked: "DE", ipOther: "AT", ipRU: "RU", ipV6: "CH",
 		},
-		locations: map[netip.Addr]uint32{ipAdmin: 0, ipOther: 1},
+		continents: map[netip.Addr]string{ipAdmin: "EU", ipRU: "EU", ipV6: "EU", ipHost: "NA"},
+		locations:  map[netip.Addr]uint32{ipAdmin: 0, ipOther: 1},
 		infos: []struct{ country, region, city string }{
 			{"DE", "DE-BY", "munich"}, {"AT", "AT-9", "vienna"},
 		},
-		asns: map[netip.Addr]uint32{ipBlocked: 64496},
+		asns: map[netip.Addr]uint32{ipBlocked: 64496, ipHost: 64511},
+		orgs: map[uint32]string{64511: "Example Hosting GmbH", 64512: "Example Hosting GmbH"},
 	}
+}
+
+// testNow is a Monday, 10:00 in Berlin.
+var testNow = time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)
+
+// at returns a time in Berlin.
+func at(t testing.TB, value string) time.Time {
+	t.Helper()
+	berlin, err := time.LoadLocation("Europe/Berlin")
+	require.NoError(t, err)
+	v, err := time.ParseInLocation("2006-01-02 15:04", value, berlin)
+	require.NoError(t, err)
+	return v
 }
 
 func table(prefixes ...string) *bart.Lite {
@@ -102,6 +141,8 @@ policies:
   headers:
     - {name: bearer, allow: {header: {Authorization: {prefix: ["Bearer "]}}}}
     - {name: re, allow: {header: {X-Id: {regex: '^[a-f]+$'}}}}
+    - {name: dn, allow: {header: {X-Client-Dn: {suffix: [",O=Example", ",O=Other"]}}}}
+    - {name: curl, deny: {header: {User-Agent: {contains: [curl/, Wget]}}}}
     - {name: nokey, deny: {header: {X-Api-Key: absent}}}
     - {name: haskey, allow: {header: {X-Api-Key: present}}}
   logic:
@@ -109,6 +150,15 @@ policies:
       allow: {all: [{list: admins}, {country: [DE]}]}
     - name: either
       allow: {any: [{country: [AT]}, {asn: [64496]}]}
+  places:
+    - {name: hoster, deny: {asn_org: [example hosting gmbh, Nowhere Inc]}}
+    - {name: europe, allow: {continent: [EU, AF]}}
+  office:
+    - name: hours
+      allow:
+        time: {zone: Europe/Berlin, weekdays: [mon-fri], hours: [08:00-12:00, 13:00-18:00]}
+    - {name: night, allow: {time: {hours: ["22:00-06:00"]}}}
+    - {name: weekend, deny: {time: {zone: Europe/Berlin, weekdays: [sat-sun]}}}
 `
 
 func compile(t testing.TB, yaml string) (*Snapshot, []string) {
@@ -121,10 +171,12 @@ func compile(t testing.TB, yaml string) (*Snapshot, []string) {
 	snap, warnings, err := Compile(cfg, map[string]*bart.Lite{
 		"admins":    table("192.0.2.0/24"),
 		"blocklist": table("198.51.100.0/24", "192.0.2.10/32"),
-	}, testGeo())
+	}, testDeps())
 	require.NoError(t, err)
 	return snap, warnings
 }
+
+func testDeps() Deps { return Deps{Geo: testGeo(), Clock: clocktest.New(testNow)} }
 
 func eval(s *Snapshot, policy string, ip netip.Addr, h http.Header) Decision {
 	return s.Evaluate(policy, &Request{IP: ip, Header: h})
@@ -133,15 +185,19 @@ func eval(s *Snapshot, policy string, ip netip.Addr, h http.Header) Decision {
 func TestCompile_Warnings(t *testing.T) {
 	t.Parallel()
 	snap, warnings := compile(t, policyYAML)
-	assert.Equal(t, []string{`city "Atlantis" is not in the GeoIP city database`}, warnings)
-	assert.Len(t, snap.Policies(), 7)
-	assert.Equal(t, 17, snap.RuleCount(), "baseline once on its own and once in shop")
+	assert.Equal(t, []string{
+		`city "Atlantis" is not in the GeoIP city database`,
+		`asn_org "Nowhere Inc" is not in the GeoIP ASN database`,
+	}, warnings)
+	assert.Len(t, snap.Policies(), 9)
+	assert.Equal(t, 24, snap.RuleCount(), "baseline once on its own and once in shop")
 	names := make([]string, 0, len(snap.Policies()))
 	for _, p := range snap.Policies() {
 		names = append(names, p.Name)
 	}
-	assert.Equal(t, []string{"admin", "api", "baseline", "geo", "headers", "logic", "shop"},
-		names, "name order")
+	assert.Equal(t, []string{
+		"admin", "api", "baseline", "geo", "headers", "logic", "office", "places", "shop",
+	}, names, "name order")
 }
 
 func TestEvaluate_Rules(t *testing.T) {
@@ -177,6 +233,15 @@ func TestEvaluate_Rules(t *testing.T) {
 		{"present as X_api_key", "headers", ipRU, http.Header{"X_api_key": {"k"}}, true, ReasonRule, "haskey"},
 		{"regex on X_id", "headers", ipRU, http.Header{"X_id": {"abc"}}, true, ReasonRule, "re"},
 		{"other header is no key", "headers", ipRU, http.Header{"X-Api-Kez": {"k"}}, false, ReasonRule, "nokey"},
+		{"suffix", "headers", ipRU, http.Header{"X-Client-Dn": {"CN=a,O=Other"}}, true, ReasonRule, "dn"},
+		{"suffix as X_client_dn", "headers", ipRU, http.Header{"X_client_dn": {"CN=a,O=Example"}}, true, ReasonRule, "dn"},
+		{"no suffix", "headers", ipRU, http.Header{"X-Client-Dn": {"CN=a,O=Example,C=DE"}}, false, ReasonRule, "nokey"},
+		{"contains", "headers", ipRU, http.Header{"User-Agent": {"Mozilla", "x curl/8.1"}}, false, ReasonRule, "curl"},
+		{"contains is case-sensitive", "headers", ipRU, http.Header{"User-Agent": {"wget"}}, false, ReasonRule, "nokey"},
+		{"asn_org", "places", ipHost, nil, false, ReasonRule, "hoster"},
+		{"continent", "places", ipRU, nil, true, ReasonRule, "europe"},
+		{"continent v6", "places", ipV6, nil, true, ReasonRule, "europe"},
+		{"no continent", "places", ipOther, nil, false, ReasonDefaultDeny, ""},
 		{"all", "logic", ipAdmin, nil, true, ReasonRule, "both"},
 		{"any country", "logic", ipOther, nil, true, ReasonRule, "either"},
 		{"any asn", "logic", ipBlocked, nil, true, ReasonRule, "either"},
@@ -249,6 +314,61 @@ policies:
 	assert.Len(t, warnings, 1, "a warning of a policy used twice is reported once")
 }
 
+func TestEvaluate_Time(t *testing.T) {
+	t.Parallel()
+	snap, _ := compile(t, policyYAML)
+	tests := []struct {
+		at      string // Berlin
+		allowed bool
+		rule    string
+	}{
+		{"2026-11-16 08:00", true, "hours"}, // Monday, start included
+		{"2026-11-16 11:59", true, "hours"},
+		{"2026-11-16 12:00", false, ""}, // end excluded, lunch break
+		{"2026-11-16 17:59", true, "hours"},
+		{"2026-11-16 18:00", false, ""},
+		{"2026-11-20 09:00", true, "hours"},    // Friday
+		{"2026-11-21 09:00", false, "weekend"}, // Saturday
+		{"2026-11-22 23:59", true, "night"},    // Sunday night: night before weekend
+		// The night rule is in UTC: 22:00 UTC is 23:00 in Berlin in winter.
+		{"2026-11-17 22:30", false, ""},
+		{"2026-11-17 23:00", true, "night"},
+		{"2026-11-18 06:59", true, "night"},
+		{"2026-11-18 07:00", false, ""},
+		// Summer time: 09:00 in Berlin is 07:00 UTC.
+		{"2026-07-01 09:00", true, "hours"},
+		{"2026-07-01 07:30", true, "night"}, // 05:30 UTC
+	}
+	for _, tt := range tests {
+		t.Run(tt.at, func(t *testing.T) {
+			t.Parallel()
+			d := snap.Evaluate("office", &Request{IP: ipOther, Time: at(t, tt.at)})
+			assert.Equal(t, tt.allowed, d.Allowed)
+			if tt.rule == "" {
+				assert.Nil(t, d.Rule)
+				return
+			}
+			require.NotNil(t, d.Rule)
+			assert.Equal(t, tt.rule, d.Rule.Name)
+		})
+	}
+	// Without a time the clock decides: Monday, 10:00 in Berlin.
+	d := eval(snap, "office", ipOther, nil)
+	require.NotNil(t, d.Rule)
+	assert.Equal(t, "hours", d.Rule.Name)
+}
+
+func TestCompile_MissingDependency(t *testing.T) {
+	t.Parallel()
+	cfg := &config.Config{}
+	_, _, err := Compile(cfg, nil, Deps{Geo: testGeo()})
+	require.ErrorIs(t, err, ErrMissingDependency)
+	assert.ErrorContains(t, err, "Clock")
+	_, _, err = Compile(cfg, nil, Deps{Clock: clocktest.New(testNow)})
+	require.ErrorIs(t, err, ErrMissingDependency)
+	assert.ErrorContains(t, err, "Geo")
+}
+
 func TestEvaluate_Country(t *testing.T) {
 	t.Parallel()
 	snap, _ := compile(t, policyYAML)
@@ -256,7 +376,10 @@ func TestEvaluate_Country(t *testing.T) {
 	assert.Equal(t, "AT", util.UnpackCountry(d.Country))
 	d = eval(snap, "shop", netip.MustParseAddr("10.0.0.1"), nil)
 	assert.Zero(t, d.Country)
-	assert.Equal(t, GeoInfo{Country: "DE", Region: "DE-BY", City: "munich"}, snap.Geo(ipAdmin))
+	assert.Equal(t, GeoInfo{Continent: "EU", Country: "DE", Region: "DE-BY", City: "munich"},
+		snap.Geo(ipAdmin))
+	assert.Equal(t, GeoInfo{Continent: "NA", ASN: 64511, ASNOrg: "Example Hosting GmbH"},
+		snap.Geo(ipHost))
 	assert.Equal(t, GeoInfo{Country: "DE", ASN: 64496}, snap.Geo(ipBlocked))
 }
 
@@ -285,7 +408,7 @@ policies: {r: [{allow: {list: a}}]}
 `), 0o600))
 	cfg, err := config.Load(path, func(string) string { return "" })
 	require.NoError(t, err)
-	_, _, err = Compile(cfg, nil, testGeo())
+	_, _, err = Compile(cfg, nil, testDeps())
 	require.ErrorIs(t, err, ErrCompile)
 	assert.ErrorContains(t, err, `list "a" is not loaded`)
 }
@@ -327,8 +450,16 @@ func TestEvaluate_NoAllocations(t *testing.T) {
 			IP: ipRU, Header: http.Header{"X_id": {"zz"}, "X_api_key": {"k"}, "Accept": {"*/*"}},
 		}},
 		{"logic", &Request{IP: ipBlocked}},
+		{"headers", &Request{
+			IP: ipRU, Header: http.Header{"X-Client-Dn": {"CN=a,O=x"}, "User-Agent": {"Wget"}},
+		}},
 		{"unknown", &Request{IP: ipRU}},
 		{"baseline", &Request{IP: ipOther}},
+		{"places", &Request{IP: ipRU}},
+		{"places", &Request{IP: ipOther}},
+		{"office", &Request{IP: ipOther}}, // from the clock
+		{"office", &Request{IP: ipOther, Time: at(t, "2026-11-21 23:30")}},
+		{"office", &Request{IP: ipOther, Time: at(t, "2026-11-18 12:30")}},
 	}
 	for _, r := range requests {
 		allocs := testing.AllocsPerRun(100, func() { snap.Evaluate(r.policy, r.req) })

@@ -141,7 +141,7 @@ func (c *Condition) UnmarshalYAML(n *yaml.Node) error {
 	return nil
 }
 
-// UnmarshalYAML reads `present`, `absent` or a map with equals, prefix or regex.
+// UnmarshalYAML reads `present`, `absent` or a map with one of the value matches.
 func (h *HeaderMatch) UnmarshalYAML(n *yaml.Node) error {
 	if n.Kind == yaml.ScalarNode {
 		switch n.Value {

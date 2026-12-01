@@ -140,27 +140,44 @@ type Rule struct {
 // Condition is `always` or a map of matchers that must all match.
 type Condition struct {
 	// Always is set by the scalar `always`.
-	Always  bool                   `yaml:"-"`
-	All     []Condition            `yaml:"all"`
-	Any     []Condition            `yaml:"any"`
-	Not     *Condition             `yaml:"not"`
-	List    StringList             `yaml:"list"`
-	CIDR    StringList             `yaml:"cidr"`
-	Country StringList             `yaml:"country"`
-	Region  StringList             `yaml:"region"`
-	City    StringList             `yaml:"city"`
-	ASN     Uint32List             `yaml:"asn"`
-	Header  map[string]HeaderMatch `yaml:"header"`
+	Always    bool                   `yaml:"-"`
+	All       []Condition            `yaml:"all"`
+	Any       []Condition            `yaml:"any"`
+	Not       *Condition             `yaml:"not"`
+	List      StringList             `yaml:"list"`
+	CIDR      StringList             `yaml:"cidr"`
+	Continent StringList             `yaml:"continent"`
+	Country   StringList             `yaml:"country"`
+	Region    StringList             `yaml:"region"`
+	City      StringList             `yaml:"city"`
+	ASN       Uint32List             `yaml:"asn"`
+	ASNOrg    StringList             `yaml:"asn_org"`
+	Header    map[string]HeaderMatch `yaml:"header"`
+	Time      *TimeMatch             `yaml:"time"`
 }
 
-// HeaderMatch is `present`, `absent` or a map with exactly one of equals, prefix and
-// regex.
+// HeaderMatch is `present`, `absent` or a map with exactly one of equals, prefix,
+// suffix, contains and regex.
 type HeaderMatch struct {
-	Present bool       `yaml:"-"`
-	Absent  bool       `yaml:"-"`
-	Equals  StringList `yaml:"equals"`
-	Prefix  StringList `yaml:"prefix"`
-	Regex   string     `yaml:"regex"`
+	Present  bool       `yaml:"-"`
+	Absent   bool       `yaml:"-"`
+	Equals   StringList `yaml:"equals"`
+	Prefix   StringList `yaml:"prefix"`
+	Suffix   StringList `yaml:"suffix"`
+	Contains StringList `yaml:"contains"`
+	Regex    string     `yaml:"regex"`
+}
+
+// TimeMatch matches the time of the decision in a time zone: its weekday and its time
+// of day. Weekdays and Hours are checked independently; an unset one matches always.
+type TimeMatch struct {
+	// Zone is an IANA time zone name (Europe/Berlin); empty means UTC.
+	Zone string `yaml:"zone"`
+	// Weekdays are days (mon … sun) or ranges of days (mon-fri).
+	Weekdays StringList `yaml:"weekdays"`
+	// Hours are ranges of the time of day, HH:MM-HH:MM, the end excluded; a range whose
+	// end is before its start runs over midnight (22:00-06:00).
+	Hours StringList `yaml:"hours"`
 }
 
 // Duration is a time.Duration written with a unit (30s, 5m).

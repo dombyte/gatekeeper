@@ -97,7 +97,8 @@ func (a *App) apply(ctx context.Context, trigger string, cfg *config.Config) err
 	if err != nil {
 		return err
 	}
-	snap, warnings, err := policy.Compile(cfg, tables(lists), geo)
+	snap, warnings, err := policy.Compile(cfg, tables(lists),
+		policy.Deps{Geo: geo, Clock: a.clock})
 	if err != nil {
 		return err
 	}
