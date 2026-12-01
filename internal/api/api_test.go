@@ -38,6 +38,9 @@ func (noGeo) Location(netip.Addr) (uint32, bool)           { return 0, false }
 func (noGeo) LocationCount() int                           { return 0 }
 func (noGeo) LocationInfo(uint32) (uint16, string, string) { return 0, "", "" }
 func (noGeo) ASN(netip.Addr) (uint32, bool)                { return 0, false }
+func (noGeo) Continent(netip.Addr) (uint8, bool)           { return 0, false }
+func (noGeo) ASNOrg(uint32) string                         { return "" }
+func (noGeo) ASNsOfOrg(string) []uint32                    { return nil }
 
 // recorder collects recorded decisions.
 type recorder struct {
@@ -70,6 +73,7 @@ lists: {admins: [{file: a.txt}]}
 policies:
   admin: [{name: admins, allow: {list: admins}}]
   open: [{name: all, allow: always}]
+  office: [{name: day, allow: {time: {hours: ["08:00-18:00"]}}}]
 `
 
 func testState(t testing.TB, rec api.Recorder) *api.State {
@@ -81,7 +85,9 @@ func testState(t testing.TB, rec api.Recorder) *api.State {
 	require.NoError(t, err)
 	admins := new(bart.Lite)
 	admins.Insert(netip.MustParsePrefix("192.0.2.0/24"))
-	snap, _, err := policy.Compile(cfg, map[string]*bart.Lite{"admins": admins}, noGeo{})
+	// The clock stands at 1970-01-01 00:00 UTC: outside the office hours.
+	snap, _, err := policy.Compile(cfg, map[string]*bart.Lite{"admins": admins},
+		policy.Deps{Geo: noGeo{}, Clock: clocktest.New(time.Unix(0, 0).UTC())})
 	require.NoError(t, err)
 	trusted := new(bart.Lite)
 	trusted.Insert(netip.MustParsePrefix("127.0.0.1/32"))
@@ -390,7 +396,16 @@ func TestAdmin_Check(t *testing.T) {
 		w.Body.String())
 	w = adminDo(a, http.MethodPost, "/check", "", `{"policy":"nope","ip":"192.0.2.5"}`)
 	assert.JSONEq(t, `{"allowed":false,"reason":"unknown_policy","geo":{}}`, w.Body.String())
+	// A time matcher decides at the given time, or now (the clock).
+	w = adminDo(a, http.MethodPost, "/check", "",
+		`{"policy":"office","ip":"192.0.2.5","time":"2026-11-16T10:00:00+01:00"}`)
+	assert.JSONEq(t, `{"allowed":true,"reason":"rule","policy":"office","rule":"day","geo":{}}`,
+		w.Body.String())
+	w = adminDo(a, http.MethodPost, "/check", "", `{"policy":"office","ip":"192.0.2.5"}`)
+	assert.JSONEq(t, `{"allowed":false,"reason":"default_deny","policy":"office","geo":{}}`,
+		w.Body.String())
 	for body, want := range map[string]string{
+		`{"policy":"admin","ip":"192.0.2.5","time":"tomorrow"}`: "time: not an RFC 3339",
 		`{"ip":"192.0.2.5"}`:                             "policy: required",
 		`{"policy":"admin","ip":"x"}`:                    "ip: not an IP address",
 		`{"policy":"admin","ip":"fe80::1%eth0"}`:         "ip: not an IP address",

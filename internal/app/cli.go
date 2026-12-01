@@ -120,7 +120,8 @@ func build(ctx context.Context, cfg *config.Config, s iplist.Settings, urls bool
 	if err != nil {
 		return nil, err
 	}
-	snap, warnings, err := policy.Compile(cfg, tables(lists), geo)
+	snap, warnings, err := policy.Compile(cfg, tables(lists),
+		policy.Deps{Geo: geo, Clock: util.NewRealClock()})
 	if err != nil {
 		return nil, err
 	}

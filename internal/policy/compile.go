@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/gaissmai/bart"
 
@@ -14,19 +15,39 @@ import (
 	"github.com/dombyte/gatekeeper/internal/util"
 )
 
-// ErrCompile is wrapped by every compile error. The configuration is validated when it
-// is loaded, so these only appear for inputs that do not fit it (a missing list table).
-var ErrCompile = errors.New("policy: compile")
+var (
+	// ErrCompile is wrapped by every compile error. The configuration is validated when
+	// it is loaded, so these only appear for inputs that do not fit it (a missing list
+	// table).
+	ErrCompile = errors.New("policy: compile")
+	// ErrMissingDependency is wrapped by the error for a nil dependency of Compile.
+	ErrMissingDependency = errors.New("policy: missing dependency")
+)
+
+// Deps are what a snapshot looks up at evaluation time.
+type Deps struct {
+	// Geo provides the GeoIP data (it may hold no database).
+	Geo GeoLookup
+	// Clock gives the time for time matchers when a request names none.
+	Clock util.Clock
+}
 
 // Compile builds a snapshot from the policies of cfg, the list tables by name and the
 // GeoIP data: every policy is callable by its name, with the rules of the policies it
 // uses inserted. Warnings are problems that do not stop the snapshot (a city name the
 // database does not know), each reported once.
-func Compile(cfg *config.Config, lists map[string]*bart.Lite, geo GeoLookup,
+func Compile(cfg *config.Config, lists map[string]*bart.Lite, d Deps,
 ) (*Snapshot, []string, error) {
+	if err := util.RequireAll(ErrMissingDependency,
+		util.Requirement{Name: "Geo", OK: d.Geo != nil},
+		util.Requirement{Name: "Clock", OK: d.Clock != nil},
+	); err != nil {
+		return nil, nil, err
+	}
 	c := &compiler{
-		lists: lists, geo: geo, policies: map[string]config.Policy{},
-		snap: &Snapshot{byName: map[string]*Policy{}, geo: geo},
+		lists: lists, geo: d.Geo, policies: map[string]config.Policy{},
+		zones: map[string]*time.Location{},
+		snap:  &Snapshot{byName: map[string]*Policy{}, geo: d.Geo, clock: d.Clock},
 	}
 	for _, p := range cfg.Policies {
 		c.policies[p.Name] = p
@@ -58,6 +79,7 @@ type compiler struct {
 	lists    map[string]*bart.Lite
 	geo      GeoLookup
 	policies map[string]config.Policy
+	zones    map[string]*time.Location // loaded once per Compile
 	snap     *Snapshot
 	warnings []string
 }
@@ -149,7 +171,8 @@ func (c *compiler) condition(cond *config.Condition) (*node, error) {
 func (c *compiler) parts(cond *config.Condition) ([]*node, error) {
 	var parts []*node
 	steps := []func(*config.Condition) ([]*node, error){
-		c.headerParts, c.ipParts, c.geoParts, c.logicParts,
+		c.headerParts, c.ipParts, c.timeParts, c.placeParts, c.locationParts, c.asnParts,
+		c.logicParts,
 	}
 	for _, step := range steps {
 		p, err := step(cond)
@@ -185,20 +208,30 @@ func headerNode(name string, h config.HeaderMatch) (*node, error) {
 	switch {
 	case h.Present:
 		n.mode = headerPresent
+		return n, nil
 	case h.Absent:
 		n.mode = headerAbsent
-	case h.Equals != nil:
-		n.mode, n.strs = headerEquals, h.Equals
-	case h.Prefix != nil:
-		n.mode, n.strs = headerPrefix, h.Prefix
-	default:
+		return n, nil
+	case h.Regex != "":
 		res, err := compileRegexes([]string{h.Regex})
-		if err != nil {
-			return nil, err
-		}
 		n.mode, n.regexes = headerRegex, res
+		return n, err
 	}
-	return n, nil
+	for _, m := range []struct {
+		values config.StringList
+		mode   uint8
+	}{
+		{h.Equals, headerEquals},
+		{h.Prefix, headerPrefix},
+		{h.Suffix, headerSuffix},
+		{h.Contains, headerContains},
+	} {
+		if m.values != nil {
+			n.mode, n.strs = m.mode, m.values
+			return n, nil
+		}
+	}
+	return nil, errors.New("no header match")
 }
 
 // ipParts compiles list and cidr.

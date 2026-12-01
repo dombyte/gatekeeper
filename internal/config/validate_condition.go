@@ -41,6 +41,7 @@ func (v *validator) condition(file, path string, c *Condition) {
 	v.combinators(file, path, c)
 	v.ipMatchers(file, path, c)
 	v.geoMatchers(file, path, c)
+	v.timeMatch(file, path+".time", c.Time)
 	if c.Header != nil && len(c.Header) == 0 {
 		// An empty map adds no matcher: the condition would match every request.
 		v.addf(file, path+".header", "must not be empty")
@@ -57,7 +58,8 @@ func (v *validator) condition(file, path string, c *Condition) {
 // isEmpty reports whether no matcher is set.
 func (c *Condition) isEmpty() bool {
 	return countTrue(c.All != nil, c.Any != nil, c.Not != nil, c.List != nil, c.CIDR != nil,
-		c.Country != nil, c.Region != nil, c.City != nil, c.ASN != nil, c.Header != nil) == 0
+		c.Continent != nil, c.Country != nil, c.Region != nil, c.City != nil, c.ASN != nil,
+		c.ASNOrg != nil, c.Header != nil, c.Time != nil) == 0
 }
 
 // combinators checks all, any and not.
@@ -86,13 +88,17 @@ func (v *validator) ipMatchers(file, path string, c *Condition) {
 	}, "no IP address or CIDR range (host bits must be zero)")
 }
 
-// geoMatchers checks country, region, city and asn and that their database is set.
+// geoMatchers checks continent, country, region, city, asn and asn_org and that their
+// database is set.
 func (v *validator) geoMatchers(file, path string, c *Condition) {
+	v.values(file, path+".continent", c.Continent, isContinent,
+		"no continent code ("+util.ContinentList()+")")
 	v.values(file, path+".country", c.Country, isCountry,
 		"no ISO 3166-1 alpha-2 code (two uppercase letters)")
 	v.values(file, path+".region", c.Region, isRegion,
 		"no ISO 3166-2 code (DE-BY)")
-	v.values(file, path+".city", c.City, func(s string) bool { return s != "" }, "empty")
+	v.values(file, path+".city", c.City, nonEmpty, "empty")
+	v.values(file, path+".asn_org", c.ASNOrg, nonEmpty, "empty")
 	if c.ASN != nil && len(c.ASN) == 0 {
 		v.addf(file, path+".asn", "must not be empty")
 	}
@@ -113,8 +119,13 @@ func (v *validator) geoDatabases(file, path string, c *Condition) {
 			c.Country != nil, g.Country == "" && g.City == "", ".country",
 			"needs geoip.country or geoip.city",
 		},
+		{
+			c.Continent != nil, g.Country == "" && g.City == "", ".continent",
+			"needs geoip.country or geoip.city",
+		},
 		{c.Region != nil || c.City != nil, g.City == "", "", "region and city need geoip.city"},
 		{c.ASN != nil, g.ASN == "", ".asn", "needs geoip.asn"},
+		{c.ASNOrg != nil, g.ASN == "", ".asn_org", "needs geoip.asn"},
 	}
 	for _, ch := range checks {
 		if ch.used && ch.missing {
@@ -125,17 +136,53 @@ func (v *validator) geoDatabases(file, path string, c *Condition) {
 
 // headerMatch checks the match of one header.
 func (v *validator) headerMatch(file, path string, h HeaderMatch) {
-	if countTrue(h.Present, h.Absent, h.Equals != nil, h.Prefix != nil, h.Regex != "") != 1 {
-		v.addf(file, path, "needs exactly one of present, absent, equals, prefix and regex")
+	if countTrue(h.Present, h.Absent, h.Equals != nil, h.Prefix != nil, h.Suffix != nil,
+		h.Contains != nil, h.Regex != "") != 1 {
+		v.addf(file, path,
+			"needs exactly one of present, absent, equals, prefix, suffix, contains and regex")
 	}
-	// An empty value (e.g. an unset ${VAR:-}) would match an empty header.
-	nonEmpty := func(s string) bool { return s != "" }
+	// An empty value (e.g. an unset ${VAR:-}) would match every header (or an empty one).
 	v.values(file, path+".equals", h.Equals, nonEmpty, "empty")
 	v.values(file, path+".prefix", h.Prefix, nonEmpty, "empty")
+	v.values(file, path+".suffix", h.Suffix, nonEmpty, "empty")
+	v.values(file, path+".contains", h.Contains, nonEmpty, "empty")
 	if h.Regex != "" && !compiles(h.Regex) {
 		v.addf(file, path+".regex", "%q is no valid regular expression", h.Regex)
 	}
 }
+
+// timeMatch checks the zone, weekdays and hours of a time matcher (nil: none).
+func (v *validator) timeMatch(file, path string, t *TimeMatch) {
+	if t == nil {
+		return
+	}
+	if t.Weekdays == nil && t.Hours == nil {
+		v.addf(file, path, "needs weekdays or hours")
+	}
+	if _, err := LoadZone(t.Zone); err != nil {
+		v.addf(file, path+".zone", "%s", err)
+	}
+	v.values(file, path+".weekdays", t.Weekdays, func(s string) bool {
+		_, err := ParseWeekdays(s)
+		return err == nil
+	}, errWeekday.Error())
+	v.hours(file, path+".hours", t.Hours)
+}
+
+// hours checks the time ranges of a time matcher.
+func (v *validator) hours(file, path string, hours StringList) {
+	if hours != nil && len(hours) == 0 {
+		v.addf(file, path, "must not be empty")
+	}
+	for _, h := range hours {
+		if _, _, err := ParseHours(h); err != nil {
+			v.addf(file, path, "%q: %s", h, err)
+		}
+	}
+}
+
+// nonEmpty reports whether s is not empty.
+func nonEmpty(s string) bool { return s != "" }
 
 // values reports an empty list and every value for which ok is false.
 func (v *validator) values(file, path string, list StringList, ok func(string) bool,

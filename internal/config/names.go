@@ -1,6 +1,10 @@
 package config
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/dombyte/gatekeeper/internal/util"
+)
 
 // maxSubdivisionLen is the longest subdivision part of an ISO 3166-2 code.
 const maxSubdivisionLen = 3
@@ -17,6 +21,12 @@ func isName(s string) bool {
 		}
 	}
 	return true
+}
+
+// isContinent reports whether s is a continent code of the MaxMind DB files (EU).
+func isContinent(s string) bool {
+	_, ok := util.PackContinent(s)
+	return ok
 }
 
 // isCountry reports whether s is two uppercase letters.

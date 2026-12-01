@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -49,16 +50,32 @@ type Info struct {
 type Location struct {
 	// Country is the packed country code (util.PackCountry), 0 if unknown.
 	Country uint16
+	// Continent is the packed continent code (util.PackContinent), 0 if unknown.
+	Continent uint8
 	// Region is the ISO 3166-2 code of the first subdivision (DE-BY), or "".
 	Region string
 	// City is the lowercased English city name, or "".
 	City string
 }
 
-// CountryDB maps networks to packed country codes.
+// CountryDB maps networks to places: the packed country and continent.
 type CountryDB struct {
-	table *bart.Table[uint16]
+	table *bart.Table[place]
 	info  Info
+}
+
+// place is the value of a Country table: a packed country (util.PackCountry) and a
+// packed continent (util.PackContinent), each 0 when unknown.
+type place struct {
+	country   uint16
+	continent uint8
+}
+
+// packPlace and unpackPlace fit a place into the uint32 of the record cache.
+func packPlace(p place) uint32 { return uint32(p.country) | uint32(p.continent)<<16 }
+
+func unpackPlace(v uint32) place {
+	return place{country: uint16(v), continent: uint8(v >> 16)} //nolint:mnd // see packPlace
 }
 
 // CityDB maps networks to locations.
@@ -68,14 +85,21 @@ type CityDB struct {
 	info      Info
 }
 
-// ASNDB maps networks to AS numbers.
+// ASNDB maps networks to AS numbers and AS numbers to their organisation.
 type ASNDB struct {
 	table *bart.Table[uint32]
+	// orgs maps an AS number to its organisation name, byOrg a lowercased name to its
+	// AS numbers (sorted); both are built once per load.
+	orgs  map[uint32]string
+	byOrg map[string][]uint32
 	info  Info
 }
 
 // countryRecord holds the fields read from Country and City records.
 type countryRecord struct {
+	Continent struct {
+		Code string `maxminddb:"code"`
+	} `maxminddb:"continent"`
 	Country struct {
 		ISOCode string `maxminddb:"iso_code"`
 	} `maxminddb:"country"`
@@ -94,6 +118,12 @@ func (r *countryRecord) code() uint16 {
 	return c
 }
 
+// place returns the packed country and continent of the record.
+func (r *countryRecord) place() place {
+	continent, _ := util.PackContinent(r.Continent.Code)
+	return place{country: r.code(), continent: continent}
+}
+
 // cityRecord holds the fields read from City records.
 type cityRecord struct {
 	countryRecord
@@ -109,7 +139,10 @@ type cityRecord struct {
 
 // location returns the record's location.
 func (r *cityRecord) location() Location {
-	loc := Location{Country: r.code(), City: strings.ToLower(r.City.Names.EN)}
+	p := r.place()
+	loc := Location{
+		Country: p.country, Continent: p.continent, City: strings.ToLower(r.City.Names.EN),
+	}
 	if len(r.Subdivisions) > 0 && r.Subdivisions[0].ISOCode != "" && loc.Country != 0 {
 		loc.Region = util.UnpackCountry(loc.Country) + "-" + r.Subdivisions[0].ISOCode
 	}
@@ -119,22 +152,23 @@ func (r *cityRecord) location() Location {
 // offsetCache maps the data offset of a record to its decoded value.
 type offsetCache map[uintptr]uint32
 
-// asnRecord holds the field read from ASN records.
+// asnRecord holds the fields read from ASN records.
 type asnRecord struct {
 	Number uint32 `maxminddb:"autonomous_system_number"`
+	Org    string `maxminddb:"autonomous_system_organization"`
 }
 
 // LoadCountry builds the country table from the Country (or City) database at path.
 func LoadCountry(path string) (*CountryDB, error) {
-	db := &CountryDB{table: new(bart.Table[uint16])}
+	db := &CountryDB{table: new(bart.Table[place])}
 	info, err := build(path, KindCountry, func(res maxminddb.Result, cache offsetCache) error {
 		v, err := decodeCached(res, cache, func() (uint32, error) {
 			var rec countryRecord
 			err := res.Decode(&rec)
-			return uint32(rec.code()), err
+			return packPlace(rec.place()), err
 		})
 		if err == nil && v != 0 {
-			db.table.Insert(res.Prefix(), uint16(v)) // #nosec G115 -- a packed code fits
+			db.table.Insert(res.Prefix(), unpackPlace(v))
 		}
 		return err
 	})
@@ -184,11 +218,14 @@ func (d *CityDB) locationID(index map[Location]uint32, loc Location) uint32 {
 
 // LoadASN builds the AS number table from the ASN database at path.
 func LoadASN(path string) (*ASNDB, error) {
-	db := &ASNDB{table: new(bart.Table[uint32])}
+	db := &ASNDB{table: new(bart.Table[uint32]), orgs: map[uint32]string{}}
 	info, err := build(path, KindASN, func(res maxminddb.Result, cache offsetCache) error {
 		n, err := decodeCached(res, cache, func() (uint32, error) {
 			var rec asnRecord
 			err := res.Decode(&rec)
+			if err == nil && rec.Number != 0 && rec.Org != "" {
+				db.orgs[rec.Number] = rec.Org
+			}
 			return rec.Number, err
 		})
 		if err == nil && n != 0 {
@@ -199,9 +236,22 @@ func LoadASN(path string) (*ASNDB, error) {
 	if err != nil {
 		return nil, err
 	}
+	db.indexOrgs()
 	db.info = info
 	db.info.Networks = db.table.Size()
 	return db, checkNetworks(db.info)
+}
+
+// indexOrgs builds byOrg from orgs.
+func (d *ASNDB) indexOrgs() {
+	d.byOrg = make(map[string][]uint32, len(d.orgs))
+	for n, org := range d.orgs {
+		key := strings.ToLower(org)
+		d.byOrg[key] = append(d.byOrg[key], n)
+	}
+	for _, numbers := range d.byOrg {
+		slices.Sort(numbers)
+	}
 }
 
 // build reads the database at path, checks its type and calls insert for every network
@@ -321,17 +371,31 @@ func isNAT64(a [16]byte) bool {
 // Country returns the packed country of ip from the Country database, else from the
 // City database.
 func (d *Data) Country(ip netip.Addr) (uint16, bool) {
+	p := d.place(ip)
+	return p.country, p.country != 0
+}
+
+// Continent returns the packed continent of ip from the Country database, else from the
+// City database.
+func (d *Data) Continent(ip netip.Addr) (uint8, bool) {
+	p := d.place(ip)
+	return p.continent, p.continent != 0
+}
+
+// place returns the country and continent of ip (zero when unknown).
+func (d *Data) place(ip netip.Addr) place {
 	ip = canonical(ip)
 	if d.country != nil {
-		return d.country.table.Lookup(ip)
+		p, _ := d.country.table.Lookup(ip)
+		return p
 	}
 	if d.city != nil {
 		if id, ok := d.city.table.Lookup(ip); ok {
-			c := d.city.locations[id].Country
-			return c, c != 0
+			loc := &d.city.locations[id]
+			return place{country: loc.Country, continent: loc.Continent}
 		}
 	}
-	return 0, false
+	return place{}
 }
 
 // HasCountry reports whether country lookups are possible.
@@ -368,6 +432,23 @@ func (d *Data) ASN(ip netip.Addr) (uint32, bool) {
 		return 0, false
 	}
 	return d.asn.table.Lookup(canonical(ip))
+}
+
+// ASNOrg returns the organisation name of an AS number ("" when unknown).
+func (d *Data) ASNOrg(asn uint32) string {
+	if d.asn == nil {
+		return ""
+	}
+	return d.asn.orgs[asn]
+}
+
+// ASNsOfOrg returns the AS numbers of an organisation, by its name compared
+// case-insensitively; nil when the ASN database has no such name. Do not modify it.
+func (d *Data) ASNsOfOrg(name string) []uint32 {
+	if d.asn == nil {
+		return nil
+	}
+	return d.asn.byOrg[strings.ToLower(name)]
 }
 
 // Infos returns the descriptions of the loaded databases.

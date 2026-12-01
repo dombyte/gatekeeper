@@ -105,10 +105,19 @@ func freeAddr(t *testing.T) string {
 
 // The address plan of the GeoIP test databases.
 var geoNets = []geoiptest.Network{
-	{CIDR: "100.64.0.0/11", Country: "DE", Region: "BY", City: "Munich", ASN: 3320},
-	{CIDR: "100.96.0.0/11", Country: "DE", Region: "HE", City: "Frankfurt", ASN: 64501},
-	{CIDR: "100.112.0.0/12", Country: "AT", Region: "9", City: "Vienna", ASN: 64500},
-	{CIDR: "198.18.0.0/15", Country: "US", ASN: 64502},
+	{
+		CIDR: "100.64.0.0/11", Continent: "EU", Country: "DE", Region: "BY", City: "Munich",
+		ASN: 3320,
+	},
+	{
+		CIDR: "100.96.0.0/11", Continent: "EU", Country: "DE", Region: "HE", City: "Frankfurt",
+		ASN: 64501, ASNOrg: "Example Hosting GmbH",
+	},
+	{
+		CIDR: "100.112.0.0/12", Continent: "EU", Country: "AT", Region: "9", City: "Vienna",
+		ASN: 64500,
+	},
+	{CIDR: "198.18.0.0/15", Continent: "NA", Country: "US", ASN: 64502},
 	{CIDR: "198.51.100.0/24", Country: "DE", ASN: 3320},
 	{CIDR: "203.0.113.0/24", Country: "DE", ASN: 3320},
 }
@@ -188,6 +197,15 @@ policies:
     - {name: bad-asn, deny: {asn: [64500]}}
     - {name: munich, allow: {region: [DE-BY], city: [munich]}}
   public: [{name: open, allow: always}]
+  places:
+    - {name: hoster, deny: {asn_org: [example hosting gmbh]}}
+    - {name: europe, allow: {continent: [EU]}}
+  agents:
+    - {name: scripts, deny: {header: {User-Agent: {contains: [curl/]}}}}
+    - {name: corp, allow: {header: {X-Ssl-Client-S-Dn: {suffix: [",O=Example"]}}}}
+  hours:
+    - name: office
+      allow: {time: {zone: Europe/Berlin, weekdays: [mon-fri], hours: [08:00-18:00]}}
 `, e.remote.srv.URL, extra)
 }
 
