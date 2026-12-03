@@ -64,8 +64,8 @@ func (r *Report) Sources(list string) []string {
 	return out
 }
 
-// Validate loads the configuration, parses the local list files, loads the GeoIP files
-// and compiles the policy. URL sources are not fetched.
+// Validate loads the configuration, renders the deny pages, parses the local list files,
+// loads the GeoIP files and compiles the policy. URL sources are not fetched.
 func Validate(opts Options) (*Report, error) {
 	cfg, err := config.Load(opts.ConfigPath, opts.Getenv)
 	if err != nil {
@@ -100,9 +100,13 @@ func Check(ctx context.Context, opts Options, in *api.CheckRequest) (api.CheckRe
 	return api.Evaluate(r.Policy, req, in.Policy), nil
 }
 
-// build loads lists and GeoIP and compiles the policy of cfg once.
+// build renders the deny pages, loads lists and GeoIP and compiles the policy of cfg
+// once.
 func build(ctx context.Context, cfg *config.Config, s iplist.Settings, urls bool,
 ) (*Report, error) {
+	if _, err := denyPages(cfg); err != nil {
+		return nil, err
+	}
 	reg, err := iplist.NewRegistry(s, iplist.Deps{
 		Client: iplist.NewClient(),
 		Clock:  util.NewRealClock(), Log: zerolog.Nop(),

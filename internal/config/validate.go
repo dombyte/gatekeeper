@@ -40,6 +40,7 @@ func validate(cfg *Config) []error {
 	v := &validator{cfg: cfg}
 	main := cfg.Files[0]
 	v.settings(main)
+	v.denyPage(main)
 	v.logSettings(main)
 	v.lists()
 	v.policies()
@@ -211,8 +212,7 @@ func (v *validator) rule(file, rp string, r *Rule) {
 		v.condition(file, rp+".allow", r.Allow)
 	case r.Deny != nil:
 		v.condition(file, rp+".deny", r.Deny)
-	case r.Use != "" && !slices.ContainsFunc(v.cfg.Policies,
-		func(p Policy) bool { return p.Name == r.Use }):
+	case r.Use != "" && !v.hasPolicy(r.Use):
 		v.addf(file, rp+".use", "unknown policy %q", r.Use)
 	}
 }

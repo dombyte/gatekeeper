@@ -15,14 +15,17 @@ const (
 	truncateBits6 = 48
 )
 
-// logDecision writes the decision log line when st's mode asks for it. Header values
-// are never logged.
-func logDecision(log zerolog.Logger, st *State, d policy.Decision, req *policy.Request) {
+// logDecision writes the decision log line when st's mode asks for it, with the
+// request's reference when it has one. Header values are never logged (the reference
+// is checked to be a plain token).
+func logDecision(log zerolog.Logger, st *State, d policy.Decision, req *policy.Request,
+	ref *requestRef,
+) {
 	if st.LogDecisions == LogNone || (st.LogDecisions == LogDeny && d.Allowed) {
 		return
 	}
 	ev := log.Info().Str("decision", decisionName(d.Allowed)).Str("reason", d.Reason.String())
-	ev = withMatch(ev, d)
+	ev = ref.addTo(withMatch(ev, d))
 	if st.LogIP != IPNone {
 		ev = ev.Str("ip", formatIP(req.IP, st.LogIP))
 	}

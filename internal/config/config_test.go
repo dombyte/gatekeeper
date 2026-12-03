@@ -53,6 +53,8 @@ func TestLoad_ExampleConfig(t *testing.T) {
 	assert.Equal(t, ByteSize(16<<20), bl.Sources[1].MaxSize)
 	assert.Equal(t, Duration(6*time.Hour), bl.Sources[1].Refresh)
 	assert.Equal(t, "Bearer ", bl.Sources[1].Headers["Authorization"])
+	assert.Contains(t, cfg.Response.DenyPage.Text, "{{.Ref}}")
+	assert.Len(t, cfg.TemplateFiles(), 1)
 }
 
 func listNames(cfg *Config) []string {

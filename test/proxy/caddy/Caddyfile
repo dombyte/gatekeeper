@@ -13,6 +13,7 @@
 (gatekeeper) {
 	forward_auth gatekeeper:8080 {
 		uri /verify/{args[0]}
+		header_up X-Request-Id {http.request.uuid}
 	}
 }
 

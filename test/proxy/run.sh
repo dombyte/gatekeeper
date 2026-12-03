@@ -84,6 +84,31 @@ for p in "nginx $NGINX_PORT" "traefik $TRAEFIK_PORT" "caddy $CADDY_PORT"; do
     expect "$1" "$2" 403 GET /app/x 203.0.113.7 other.test 'X-Forwarded-Host: app.test'
 done
 
+# page PROXY PORT PATH XFF WANT: the deny page a browser gets (HTML with Accept:
+# text/html, through nginx's error_page); WANT is a regex for the body. The client's own
+# X-Request-Id must never become the reference.
+page() {
+    local name=$1 port=$2 path=$3 xff=$4 want=$5 got
+    got=$(curl -s -H "Host: app.test" -H "Accept: text/html" -H "X-Forwarded-For: $xff" \
+        -H "X-Request-Id: client-chosen" "http://127.0.0.1:$port$path")
+    if [[ "$got" =~ $want ]]; then
+        printf '  ok    %-8s page   %-31s %s\n' "$name" "app.test$path" "$got"
+    else
+        printf '  FAIL  %-8s page   %-31s %s, want %s\n' "$name" "app.test$path" "$got" "$want"
+        FAILED=1
+    fi
+}
+
+echo "== deny page through each proxy"
+REF='ref=[0-9a-f-]{16,36}</p>$'
+for p in "nginx $NGINX_PORT" "traefik $TRAEFIK_PORT" "caddy $CADDY_PORT"; do
+    set -- $p
+    page "$1" "$2" /app/x 198.51.100.7 "^<h1>Access denied</h1><p>ip=198\.51\.100\.7 $REF"
+    page "$1" "$2" /app/admin/x 203.0.113.8 "^<h1>Admins only</h1><p>ip=203\.0\.113\.8 $REF"
+    page "$1" "$2" /other 203.0.113.7 "^<h1>Access denied</h1><p>ip=203\.0\.113\.7 $REF"
+    page "$1" "$2" /app/x 203.0.113.7 '^ok$'    # allowed: the backend's answer
+done
+
 if [ "$FAILED" != 0 ]; then
     echo "end-to-end checks FAILED"
     docker compose logs gatekeeper | tail -20

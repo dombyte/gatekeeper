@@ -21,13 +21,15 @@ AS organisation), headers and the time of day.
   tables; nothing is bundled or downloaded.
 - **Fail closed:** an untrusted peer, a missing header, a broken list or configuration
   never opens the gate; a failed reload keeps the last good state.
+- **Deny page:** an optional HTML page (Go template) for browsers, per policy if needed,
+  showing the client IP, the time and a reference that is also in the decision log.
 - **Prometheus metrics**, structured JSON logs with optional IP truncation, log rotation.
 
 ## Quick start
 
 ```bash
-mkdir -p config/policies && cp example/config.yaml config/ && cp example/policies/* config/policies/
-# edit config/config.yaml (trusted_proxies, geoip) and config/policies/*.yaml
+mkdir -p config && cp -r example/config.yaml example/policies example/pages config/
+# edit config/config.yaml (trusted_proxies, geoip, deny page), config/policies/*.yaml
 docker compose up -d                    # docker-compose.yaml in this repository
 docker compose exec gatekeeper gatekeeper validate
 ```
@@ -122,6 +124,44 @@ with the server settings, plus `sources`: files or directories with `lists` and
   that only proxies use), not whole ranges such as `172.16.0.0/12`: any client inside a
   trusted range can put an address of its choice in front of its own.
 
+### Deny page
+
+Without a page, a deny answers `Forbidden` as plain text. With `response.deny_page`,
+clients that accept `text/html` (browsers) get an HTML page rendered from an
+[html/template](https://pkg.go.dev/html/template) file; API clients and tools keep the
+plain body.
+
+```yaml
+request:
+  id_header: X-Request-Id          # optional: the proxy's request ID as the reference
+response:
+  deny_page:
+    template: pages/denied.html    # relative to this file; watched like the config
+    data: {title: Access denied, contact: it-support@example.com}
+    policies:                      # optional: other template and/or data per policy
+      shop: {data: {title: Not available in your region}}
+```
+
+- **The template sees** `.Data` (your values; a key the data does not have is an error),
+  `.Status` and `.StatusText` (403 Forbidden), and the request's `.ClientIP`, `.Time`
+  (RFC 3339, UTC) and `.Ref`. The page is rendered when the configuration loads, so a
+  deny writes it without extra cost (no allocation); the three request values are
+  filled in then and can only be printed, not compared or piped into functions.
+- **Nothing about the policy or rule** is available to the template: the page must not
+  tell a client how to get past the gate.
+- **Reference:** the value of `request.id_header` when the request has one of 1–64
+  letters, digits, `.`, `_` or `-` (nginx `$request_id`, Caddy `{http.request.uuid}`),
+  else a random 16-digit hex number. The decision log line has the same value as `ref`.
+  Set `id_header` only when every proxy sets that header itself; otherwise a client
+  chooses its own reference (Traefik: remove the client's header, below).
+- **Hot reload:** a changed template applies like a changed configuration; one that
+  does not render (syntax error, unknown key) fails the reload and the old page stays.
+  `gatekeeper validate` renders every page.
+- **Self-contained:** the page is served on the protected host, where every other
+  resource is denied as well. Put CSS inline and images in `data:` URLs; the page's
+  `Content-Security-Policy` allows nothing else and runs no scripts. Template:
+  [`example/pages/denied.html`](example/pages/denied.html).
+
 ## Reverse proxy setup
 
 The proxy calls `/verify/<policy>` and sends the client address in `X-Forwarded-For`
@@ -185,7 +225,19 @@ entryPoints:
 ```
 
 `authRequestHeaders` limits which headers of the original request reach gatekeeper
-(e.g. `[X-Forwarded-For, X-Api-Key]`, keeping cookies and `Authorization` away).
+(e.g. `[X-Forwarded-For, X-Api-Key]`, keeping cookies and `Authorization` away; add
+`Accept` for the deny page).
+
+Traefik passes gatekeeper's deny response, including the deny page, to the client. It
+sets no request ID: with `request.id_header`, remove the client's header in front of
+gatekeeper so that gatekeeper generates the reference:
+
+```yaml
+    no-client-id:
+      headers:
+        customRequestHeaders: {X-Request-Id: ""}   # "" removes the header
+# routers: middlewares: [no-client-id, gk-app]
+```
 
 ### nginx (`auth_request`)
 
@@ -225,6 +277,41 @@ server {
 # and a default_server with auth_request /_gk/deny-all for every other host
 ```
 
+**Deny page:** `auth_request` uses only the status of gatekeeper's answer and drops its
+body. With `response.deny_page`, let nginx fetch the page from `/denied/<policy>` (it
+answers the deny status with the page and decides nothing) and pass `$request_id`
+on both requests, so the reference on the page is the one in the decision log:
+
+```nginx
+server {
+    auth_request /_gk/deny-all;
+    error_page   403 = /_gk_denied/deny-all;     # next to every auth_request
+    location /admin/ {
+        auth_request /_gk/admin;
+        error_page   403 = /_gk_denied/admin;
+        proxy_pass   http://app;
+    }
+    location ~ ^/_gk/(app|admin|deny-all)$ {
+        # … as above, plus:
+        proxy_set_header X-Request-Id $request_id;
+    }
+    location ~ ^/_gk_denied/(app|admin|deny-all)$ {
+        internal;
+        auth_request            off;
+        proxy_pass              http://gatekeeper/denied/$1;
+        proxy_http_version      1.1;
+        proxy_set_header        Connection "";
+        proxy_pass_request_body off;
+        proxy_set_header        Content-Length "";
+        proxy_set_header        X-Forwarded-For $remote_addr;
+        proxy_set_header        X-Request-Id $request_id;
+    }
+}
+```
+
+A 403 of the backend itself is not replaced (nginx intercepts it only with
+`proxy_intercept_errors on`).
+
 **WebSocket and other upgrades are authorised once.** After an HTTP `Upgrade` the proxy
 tunnels bytes and gatekeeper is not asked again, so the first (allowed) request decides
 the whole connection. Forward only the upgrade you mean to allow — do not pass arbitrary
@@ -248,6 +335,7 @@ matcher cannot stop it: the proxy does not forward `Upgrade` on the auth request
 (gatekeeper) {
     forward_auth gatekeeper:8080 {
         uri /verify/{args[0]}
+        header_up X-Request-Id {http.request.uuid}   # for request.id_header
     }
 }
 
@@ -264,7 +352,8 @@ app.example.com {
 ```
 
 Caddy sorts `handle` blocks by path specificity; a final `handle` without a matcher is
-the catch-all of the site.
+the catch-all of the site. It passes gatekeeper's deny response, including the deny
+page, to the client.
 
 ### Behind a CDN or load balancer
 
@@ -304,7 +393,8 @@ Public listener (`server.listen`, default `:8080`):
 
 | Endpoint | |
 |---|---|
-| `/verify/<policy>` | decision by the named policy (any method): `allow_status` (200) or `deny_status` (403, body `Forbidden`); `/verify` without a name is 404 |
+| `/verify/<policy>` | decision by the named policy (any method): `allow_status` (200) or `deny_status` (403, body `Forbidden`, or the deny page for `Accept: text/html`); `/verify` without a name is 404 |
+| `/denied/<policy>` | the deny page of the policy with `deny_status`, no decision (for nginx's `error_page`) |
 | `GET /health` | 200, or 503 while shutting down |
 
 Admin listener (`admin.listen`, default `127.0.0.1:9090`; with `admin.token` every endpoint
@@ -369,7 +459,8 @@ gatekeeper version
   (`10.1.2.3/8`): a typo or a truncated line must not widen a list. A cached copy of a
   remote list without entries is not used.
 - A redirect of a remote list to another host gets none of the source's `headers`.
-- Deny responses contain no policy or rule names; use `/check` or the logs to debug.
+- Deny responses contain no policy or rule names, the deny page included; use `/check`
+  or the logs (the `ref` of the page) to debug.
 - `log.ip: truncate` stores only the /24 (IPv4) or /48 (IPv6) network of a client.
 
 ## Development

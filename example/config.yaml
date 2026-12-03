@@ -60,10 +60,41 @@ trusted_proxies:
 # policy decides is named by the proxy in the URL (/verify/<policy>), not by a header.
 request:
   client_ip_header: X-Forwarded-For
+  # Optional: a header with the proxy's request ID (nginx $request_id, Caddy
+  # {http.request.uuid}). It is the reference on the deny page and the ref field of the
+  # decision log; without it (or for a value that is not 1-64 letters, digits, '.', '_'
+  # or '-') gatekeeper generates one for every deny that shows a page.
+  id_header: X-Request-Id
 
 response:
   allow_status: 200
   deny_status: 403
+  # Optional HTML page for a deny, sent to clients that accept text/html (browsers);
+  # everything else gets the plain "Forbidden". The template (html/template) is
+  # rendered when the configuration is loaded and on every change of the file; an
+  # error (syntax, an unknown .Data key) fails the load or reload like any invalid
+  # setting. The page is served on the protected host, where every other resource is
+  # denied too: keep it self-contained (inline CSS, data: images; scripts are blocked
+  # by the page's Content-Security-Policy). nginx needs an error_page, see README.
+  #
+  # The template sees .Data (below), .Status (403) and .StatusText (Forbidden), and the
+  # values of the request: .ClientIP, .Time (RFC 3339, UTC) and .Ref. These three can
+  # only be printed ({{.Ref}}), not compared or transformed. Nothing about the policy
+  # or rule is available: the page must not tell a client how to get past the gate.
+  deny_page:
+    template: pages/denied.html
+    data:
+      title: Access denied
+      message: You are not allowed to access this page from your current location.
+      contact: it-support@example.com
+    # Per policy: another template and/or data merged over the data above.
+    policies:
+      regional:
+        data:
+          message: This service is only available in Bavaria and Baden-Württemberg.
+      admin:
+        data:
+          message: The admin area is only reachable from the office network or the VPN.
 
 # GeoIP databases in MaxMind DB format (MaxMind GeoLite2/GeoIP2, DB-IP Lite). All
 # optional; nothing is bundled or downloaded. Each file is watched and reloaded when it

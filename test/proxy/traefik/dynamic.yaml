@@ -10,6 +10,12 @@
 # a router without the middleware on the same host is a way around it.
 http:
   middlewares:
+    # Traefik sets no request ID: drop one the client sends, so gatekeeper generates the
+    # reference of the deny page (request.id_header) instead of showing the client's.
+    no-client-id:
+      headers:
+        customRequestHeaders:
+          X-Request-Id: ""
     gk-app:
       forwardAuth:
         address: http://gatekeeper:8080/verify/app
@@ -30,18 +36,18 @@ http:
     app:
       entryPoints: [web]
       rule: Host(`app.test`) && PathPrefix(`/app/`)
-      middlewares: [gk-app]
+      middlewares: [no-client-id, gk-app]
       service: backend
     app-admin:
       entryPoints: [web]
       rule: Host(`app.test`) && PathPrefix(`/app/admin/`)
-      middlewares: [gk-app-admin]
+      middlewares: [no-client-id, gk-app-admin]
       service: backend
     catch-all:
       entryPoints: [web]
       rule: PathPrefix(`/`)
       priority: 1
-      middlewares: [gk-deny-all]
+      middlewares: [no-client-id, gk-deny-all]
       service: backend
   services:
     backend:

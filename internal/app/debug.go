@@ -1,6 +1,7 @@
 package app
 
 import (
+	"slices"
 	"time"
 
 	"github.com/dombyte/gatekeeper/internal/config"
@@ -61,7 +62,7 @@ func (a *App) storeDebug(cfg *config.Config, snap *policy.Snapshot,
 	lists map[string]*iplist.List, geo []geoInfo, restart []string,
 ) {
 	d := &debugState{
-		Files: cfg.Files, Applied: a.clock.Now(),
+		Files: slices.Concat(cfg.Files, cfg.TemplateFiles()), Applied: a.clock.Now(),
 		GeoIP: geo, RestartRequired: restart,
 	}
 	if prev := a.debug.Load(); prev != nil {
