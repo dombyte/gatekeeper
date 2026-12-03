@@ -8,6 +8,17 @@ cache_dir: /var/lib/gatekeeper
 # test setup: in production list the proxies themselves, not whole ranges.
 trusted_proxies: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]
 
+# The deny page for browsers (Accept: text/html); nginx fetches it from
+# /denied/<policy> with error_page. nginx and Caddy set X-Request-Id; behind Traefik
+# gatekeeper generates the reference.
+request: {id_header: X-Request-Id}
+response:
+  deny_page:
+    template: denied.html
+    data: {title: Access denied}
+    policies:
+      app-admin: {data: {title: Admins only}}
+
 # One policy per proxy location (nginx.conf, dynamic.yaml, Caddyfile): the proxy names it
 # in /verify/<policy>.
 policies:

@@ -1,7 +1,11 @@
 package app
 
 import (
+	"fmt"
+	"maps"
 	"net/http"
+	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/gaissmai/bart"
@@ -127,7 +131,7 @@ func listPaths(cfg *config.Config) []watch.Path {
 // watchPaths returns every file and directory a change of which needs a reload.
 func watchPaths(cfg *config.Config) []watch.Path {
 	var out []watch.Path
-	for _, f := range cfg.Files {
+	for _, f := range slices.Concat(cfg.Files, cfg.TemplateFiles()) {
 		out = append(out, watch.Path{Name: f, Kind: watch.KindConfig})
 	}
 	for _, d := range cfg.SourceDirs {
@@ -139,5 +143,64 @@ func watchPaths(cfg *config.Config) []watch.Path {
 			out = append(out, watch.Path{Name: f, Kind: watch.KindGeoIP})
 		}
 	}
+	return out
+}
+
+// requestIDHeader returns the request ID header name in canonical form ("" for none).
+func requestIDHeader(cfg *config.Config) string {
+	if cfg.Request.IDHeader == "" {
+		return ""
+	}
+	return http.CanonicalHeaderKey(cfg.Request.IDHeader)
+}
+
+// denyPages renders the deny pages of cfg. A policy's page takes the default template
+// when it has none of its own, and its data over the default data.
+func denyPages(cfg *config.Config) (api.DenyPages, error) {
+	dp := cfg.Response.DenyPage
+	status := cfg.Response.DenyStatus
+	var out api.DenyPages
+	var err error
+	if dp.Text != "" {
+		out.Default, err = newPage(cfg, "response.deny_page", dp.Page, status)
+		if err != nil {
+			return api.DenyPages{}, err
+		}
+	}
+	for name, page := range dp.Policies {
+		if page.Template == "" {
+			page.Template, page.Text = dp.Template, dp.Text
+		}
+		page.Data = mergeData(dp.Data, page.Data)
+		p, err := newPage(cfg, "response.deny_page.policies."+name, page, status)
+		if err != nil {
+			return api.DenyPages{}, err
+		}
+		if out.Policies == nil {
+			out.Policies = map[string]*api.DenyPage{}
+		}
+		out.Policies[name] = p
+	}
+	return out, nil
+}
+
+// newPage renders one page; an error names the field of the configuration.
+func newPage(cfg *config.Config, path string, p config.Page, status int) (*api.DenyPage, error) {
+	page, err := api.NewDenyPage(api.PageTemplate{
+		Name: filepath.Base(p.Template), Text: p.Text, Data: p.Data,
+	}, status)
+	if err != nil {
+		return nil, fmt.Errorf("config: %w", &config.FieldError{
+			File: cfg.Files[0], Path: path + ".template", Problem: err.Error(),
+		})
+	}
+	return page, nil
+}
+
+// mergeData returns base with the values of over replacing those of the same key.
+func mergeData(base, over map[string]string) map[string]string {
+	out := make(map[string]string, len(base)+len(over))
+	maps.Copy(out, base)
+	maps.Copy(out, over)
 	return out
 }

@@ -31,10 +31,11 @@ headers and the time of the decision.
 - **Data:** named **IP lists** (local files and remote URLs, refreshed on a schedule,
   stored in `bart.Lite`), optional **GeoIP** databases (Country, City, ASN; MaxMind DB
   files loaded into `bart.Table`).
-- **Output:** status `allow_status` (200) or `deny_status` (403), a decision log line,
+- **Output:** status `allow_status` (200) or `deny_status` (403), for browsers optionally
+  with an HTML **deny page** (`html/template`, pre-rendered), a decision log line,
   Prometheus metrics.
-- **Hot reload:** the config file, its source files, list files and GeoIP files are
-  watched; changes are applied at runtime as one atomic switch, or not at all.
+- **Hot reload:** the config file, its source files, deny page templates, list files and
+  GeoIP files are watched; changes are applied at runtime as one atomic switch, or not at all.
 - **Fail closed:** anything that cannot be decided safely is a deny; a configuration or
   list that cannot be loaded completely is never applied.
 - **Runtime:** a single long-running binary (`gatekeeper serve`) with two listeners (public
@@ -158,8 +159,9 @@ internal/geoip/          MaxMind DB files → bart.Table (country, city location
                          change-aware Loader; geoiptest writes small test databases
 internal/api/            State (what a request needs, swapped on reload), public and admin
                          handlers: peer check, client IP from trusted proxies,
-                         /verify/{policy}, /check, /debug/state, /reload, /health, /metrics;
-                         recovery, admin token, decision log, server settings
+                         /verify/{policy}, /denied/{policy}, /check, /debug/state, /reload,
+                         /health, /metrics; deny pages (rendered once, request values in
+                         slots), recovery, admin token, decision log, server settings
 internal/metrics/        Prometheus registry (owned, never the global one) and collectors
 internal/watch/          directory watcher: change detection by file identity, debounce
 internal/logging/        zerolog setup, rotation (timberjack), IP anonymiser
@@ -278,7 +280,9 @@ gatekeeper is a **long-running** process.
   files), a refresher (new remote data), `POST /reload` on the admin listener (re-reads
   everything and refetches every URL source with a conditional request).
 - **Pipeline (in the reloader, one at a time):**
-  1. Config changed → `config.Load` + validation. Invalid → error logged, nothing changes.
+  1. Config changed → `config.Load` + validation (deny page templates are read with it).
+     Invalid → error logged, nothing changes. The deny pages are rendered; a template
+     that does not render fails the reload.
   2. Restart-only settings that differ from the running ones → one warning naming the
      fields, `gatekeeper_restart_required` = 1; they keep their running values.
   3. Lists: unchanged lists keep their table; changed or new ones are rebuilt from their
@@ -328,6 +332,11 @@ gatekeeper is a **long-running** process.
   validation errors name file and path. Durations are strings with a unit; sizes are
   strings with a unit (`64MiB`, `500KB`). A file over 16 MiB is refused. YAML anchors
   work; top-level keys starting with `x-` are free (a place for anchors).
+- `response.deny_page`: `template` (file, ≤ 1 MiB), `data` (string map, the template's
+  `.Data`), `policies` (per policy name: `template` and/or `data`; the policy's data is
+  merged over the default data, a missing template is the default one). Without a
+  default template a deny without a policy page stays plain text. `request.id_header`
+  (optional) names the header with the proxy's request ID.
 - `${VAR}` and `${VAR:-default}` in scalar values are expanded once at load time from the
   process environment; `$$` is a literal `$`. An unset variable without default is an
   error with the field path. Secrets (admin token, list headers, API keys in header
@@ -357,7 +366,11 @@ gatekeeper is a **long-running** process.
   `geoip.country` or `geoip.city`, `region`/`city` need `geoip.city`, `asn` and
   `asn_org` need `geoip.asn`; a `time` matcher has `weekdays` or `hours`, a zone that
   loads (`Local` is refused: the host's zone is not visible in the configuration),
-  weekdays `mon`…`sun` or ranges `mon-fri`, hours `HH:MM-HH:MM` with start ≠ end; `allow_status` 2xx and `deny_status` 4xx/5xx; URL sources are `https://`
+  weekdays `mon`…`sun` or ranges `mon-fri`, hours `HH:MM-HH:MM` with start ≠ end; `allow_status` 2xx and `deny_status` 4xx/5xx;
+  `request.id_header` a valid header name; `deny_page.data` only with `deny_page.template`, every `deny_page.policies` key an
+  existing policy with a template or data, and a template here or in the default; the
+  template files are readable (rendering is checked when the state is built, also by
+  `validate`); URL sources are `https://`
   only; `refresh` ≥ 1m; sizes > 0; `refresh`, `timeout` and `headers` only on URL
   sources.
 - **Restart-only:** `version`, `server.*`, `admin.*`, `log.*` except `log.ip` and
@@ -377,19 +390,44 @@ gatekeeper is a **long-running** process.
    zones are refused.
 3. **Evaluate** by the named policy of the current snapshot; an unknown name → deny,
    reason `unknown_policy` (warning logged, name truncated to 64 bytes); write the
-   response; record metrics; log per `log.decisions`.
+   response (section "Deny page"); record metrics; log per `log.decisions`.
 - `/verify/{policy}` accepts every HTTP method (Traefik and Caddy send GET, nginx the
   original method); the method plays no part in the decision.
 - Forwarded host, URI and method headers are not read: nothing the client can get
   forwarded selects the rules. Policy names are case-sensitive.
 - The public handler matches its paths directly (a `ServeMux` allocates per request);
-  `/verify`, `/verify/` without a name, a name with a `/` and any other path are 404.
+  `/verify`, `/verify/` without a name, a name with a `/` (also for `/denied/`) and any
+  other path are 404.
 - The header matcher sees the headers of the auth request, which the proxies copy from the
   original request.
 - Paths are the proxy's job: its location or router matching decides the route, so the
   path it matches must be the path the backend serves (README "Reverse proxy setup":
   a deny catch-all, Traefik `encodedCharacters`). `test/proxy/run.sh` checks the
   repository's setups for path tricks.
+
+### Deny page
+- A deny is answered with the deny page of the named policy (its own, else the default;
+  none → `Forbidden` as `text/plain`) when an `Accept` value of the request contains
+  `text/html`; everything else gets the plain body. Headers: `text/html; charset=utf-8`,
+  `nosniff`, `no-store` and a `Content-Security-Policy` that allows inline styles and
+  `data:` images only (the page is served on the protected host, where every other
+  resource is denied too).
+- The template (`html/template`, `missingkey=error`) sees `.Data`, `.Status`,
+  `.StatusText`, `.ClientIP`, `.Time` and `.Ref`; never the policy, rule or headers. It
+  is executed once per state, with markers of letters and digits for the three request
+  values (html/template leaves them unchanged in every context); the output is split at
+  the markers. A deny writes the parts and the values (address or `unknown`, RFC 3339 in
+  UTC from the handler's clock, reference) into a pooled buffer: no allocation, no
+  escaping needed (the values contain no character that needs it).
+- Reference: the first value of `request.id_header` when it is 1–64 letters, digits,
+  `.`, `_` or `-`; otherwise, for a deny with a page, 16 random hex digits
+  (`math/rand/v2`: unique enough to find a log line, no secret). It is logged as `ref`
+  (also on allowed requests with `log.decisions: all` when the header has one).
+- `/denied/{policy}` (any method) answers `deny_status` with the page of that policy
+  (default page for an unknown name) for the peer and client IP of the request, with the
+  header's reference or a new one. It decides, logs and counts nothing: nginx's
+  `auth_request` drops the body of the auth response, so its `error_page` fetches the page
+  there, passing `$request_id` on both requests (README).
 
 ### Rules and conditions
 - Every policy is callable by its name (`/verify/<name>`); the names of its rules are not
@@ -491,8 +529,9 @@ gatekeeper is a **long-running** process.
 ### Endpoints
 Public listener (`server.listen`):
 - `/verify/{policy}`: any method; `allow_status` with an empty body, or
-  `deny_status` with the body `Forbidden` (`text/plain`). No details about the policy or
-  rule in the response (proxies pass a deny response to the client).
+  `deny_status` with the body `Forbidden` (`text/plain`) or the deny page. No details
+  about the policy or rule in the response (proxies pass a deny response to the client).
+- `/denied/{policy}`: any method; the deny page, see "Deny page".
 - `GET /health`: 200 `{"status":"ok"}` while serving, 503 during shutdown.
 
 Admin listener (`admin.listen`; with `admin.token` every endpoint except `/health` needs
@@ -529,8 +568,9 @@ are refused, `http.CrossOriginProtection`):
   `log.rotate` (`max_size_mb`, `max_age_days`, `max_backups`, `compression`:
   `none`/`gzip`/`zstd`; timberjack). The file is opened in append mode, never truncated.
 - Decision log (`log.decisions`: `deny` default, `all`, `none`) at info: `decision`,
-  `reason`, `policy`, `rule`, `ip`, and `country` when known. Header values are never
-  logged.
+  `reason`, `policy`, `rule`, `ref` when there is one, `ip`, and `country` when known.
+  Header values are never logged (`ref` from `request.id_header` is checked to be a
+  plain token first).
 - `log.ip`: `full` (default), `truncate` (IPv4 to /24, IPv6 to /48), `none` (field
   omitted). Applies to every log line with a client IP (decision log, untrusted peer).
 - Warnings about single requests (untrusted peer, unknown policy) are sampled (5 per
@@ -583,8 +623,9 @@ time.
 - Debounce: 500 ms after the last relevant event, one reload with the trigger of the
   changed files; events during a reload cause one more reload afterwards, never a lost
   change.
-- The set of watched paths is replaced after every successful load (new list files and
-  sources are watched, removed ones dropped).
+- The set of watched paths is replaced after every successful load (new list files,
+  sources and deny page templates are watched, removed ones dropped). A template counts
+  as configuration (trigger `config`).
 
 ### CLI
 - `gatekeeper serve`: section 6.
@@ -667,7 +708,9 @@ time.
   proxy; `trusted_proxies` must list proxies, not whole networks.
 - **Only the client IP header belongs to the proxy:** gatekeeper cannot tell whether it
   was set by the proxy or passed on from the client; reading it from the right and
-  requiring `trusted_proxies` covers that. No other forwarded header is read.
+  requiring `trusted_proxies` covers that. No other forwarded header decides anything;
+  `request.id_header` is only shown and logged, and only as a plain token (a client
+  behind a proxy that does not set it can choose its own reference, nothing more).
 - **No silent widening of ranges:** a CIDR with host bits set is refused, not masked: a
   typo or a truncated list line would otherwise widen an allow list.
 - **Remote lists with a disk cache:** a feed outage must neither open nor block the gate,
@@ -685,7 +728,19 @@ time.
   same version for everyone), knows the scenarios and checks every answer's status
   before measuring, corrects coordinated omission at fixed rates, and costs less CPU
   per request than gatekeeper, so the server is what is measured.
-- **Standard library router:** two public and five admin routes need no router library;
+- **Pre-rendered deny page with slots:** rendering a template per deny would allocate on
+  every request and run user templates on the hot path. Rendering once per state with
+  markers keeps a deny a few appends into a pooled buffer, makes a broken template a
+  failed reload (the old page stays) instead of a broken response, and leaves html/template's
+  contextual escaping intact. The price: request values can be printed, not used in
+  conditions. Policy and rule are not offered to the template: the page goes to the
+  client. The page is sent only to clients that accept HTML, so APIs keep the
+  plain body.
+- **`/denied/<policy>` for nginx:** `auth_request` keeps only the status of the auth
+  response. A second endpoint that renders without deciding keeps the decision log and
+  metrics at one entry per request; nginx's `$request_id`, shared by the subrequest and
+  the `error_page` redirect, ties the page to the decision's log line.
+- **Standard library router:** three public and five admin routes need no router library;
   `net/http` patterns are enough (chi dropped).
 - **YAML with go-yaml, no viper:** strict decoding with field paths and lines; viper
   lowercases map keys and cannot report unknown keys.

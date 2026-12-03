@@ -88,6 +88,10 @@ func (a *App) failed(trigger string, err error) {
 // apply builds the state of cfg (lists, GeoIP, policy) and publishes it. Nothing is
 // published unless every step succeeded.
 func (a *App) apply(ctx context.Context, trigger string, cfg *config.Config) error {
+	pages, err := denyPages(cfg)
+	if err != nil {
+		return err
+	}
 	specs := listSpecs(cfg, true)
 	lists, err := a.lists.Build(ctx, specs)
 	if err != nil {
@@ -107,8 +111,10 @@ func (a *App) apply(ctx context.Context, trigger string, cfg *config.Config) err
 	}
 	a.state.Store(&api.State{
 		Policy: snap, TrustedProxies: proxyTable(cfg), ClientIPHeader: clientIPHeader(cfg),
+		IDHeader:    requestIDHeader(cfg),
 		AllowStatus: cfg.Response.AllowStatus, DenyStatus: cfg.Response.DenyStatus,
-		LogIP: ipMode(cfg.Log.IP), LogDecisions: decisionLog(cfg.Log.Decisions),
+		DenyPages: pages,
+		LogIP:     ipMode(cfg.Log.IP), LogDecisions: decisionLog(cfg.Log.Decisions),
 		Recorder: a.metrics.Bind(snap, geo.HasCountry()),
 	})
 	a.cfg = cfg

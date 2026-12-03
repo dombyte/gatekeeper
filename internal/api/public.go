@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -31,13 +32,18 @@ const (
 	warnPeriod = time.Minute
 )
 
-// Public serves /verify/{policy} and /health for the reverse proxy.
+// pageBufSize is the initial size of a deny page buffer.
+const pageBufSize = 4 << 10
+
+// Public serves /verify/{policy}, /denied/{policy} and /health for the reverse proxy.
 type Public struct {
 	d        PublicDeps
 	warn     zerolog.Logger
 	stopping *atomic.Bool
 	health   http.HandlerFunc
 	headers  responseHeaders
+	// pages holds *[]byte buffers for writing deny pages without allocating.
+	pages sync.Pool
 }
 
 // NewPublic returns the public handler. stopping makes /health answer 503 during
@@ -50,13 +56,19 @@ func NewPublic(d PublicDeps, stopping *atomic.Bool) (*Public, error) {
 	); err != nil {
 		return nil, err
 	}
-	return &Public{
+	p := &Public{
 		d: d, stopping: stopping, health: health(stopping), headers: newResponseHeaders(),
 		warn: d.Log.Sample(&zerolog.BurstSampler{Burst: warnBurst, Period: warnPeriod}),
-	}, nil
+	}
+	p.pages.New = func() any {
+		b := make([]byte, 0, pageBufSize)
+		return &b
+	}
+	return p, nil
 }
 
-// ServeHTTP serves /verify/<policy> (any method) and GET /health; anything else is 404.
+// ServeHTTP serves /verify/<policy> and /denied/<policy> (any method) and GET /health;
+// anything else is 404.
 // The endpoints are matched directly: a ServeMux allocates per request. A panic is
 // answered with a deny.
 func (p *Public) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -64,6 +76,8 @@ func (p *Public) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch endpoint, name := publicEndpoint(r); endpoint {
 	case EndpointVerify:
 		p.verify(w, r, name)
+	case endpointDenied:
+		p.denied(w, r, name)
 	case endpointHealth:
 		p.health(w, r)
 	default:
@@ -71,8 +85,12 @@ func (p *Public) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// endpointHealth is /health (not recorded in metrics).
-const endpointHealth = "health"
+// Endpoints that are not recorded in metrics: /health, and /denied/<policy>, the deny
+// page for a proxy that does not pass the body of the auth response (nginx).
+const (
+	endpointHealth = "health"
+	endpointDenied = "denied"
+)
 
 // publicEndpoint returns the endpoint of r and, for /verify/<policy>, the policy name;
 // "" when r matches no endpoint. /verify without a name is no endpoint: the proxy always
@@ -80,15 +98,23 @@ const endpointHealth = "health"
 func publicEndpoint(r *http.Request) (endpoint, name string) {
 	path := r.URL.Path
 	if name, ok := strings.CutPrefix(path, "/verify/"); ok {
-		if name == "" || strings.Contains(name, "/") {
-			return "", ""
-		}
-		return EndpointVerify, name
+		return named(EndpointVerify, name)
+	}
+	if name, ok := strings.CutPrefix(path, "/denied/"); ok {
+		return named(endpointDenied, name)
 	}
 	if path == "/health" && isRead(r.Method) {
 		return endpointHealth, ""
 	}
 	return "", ""
+}
+
+// named returns endpoint and name, or no endpoint for an empty name or one with a '/'.
+func named(endpoint, name string) (string, string) {
+	if name == "" || strings.Contains(name, "/") {
+		return "", ""
+	}
+	return endpoint, name
 }
 
 // isRead reports GET and HEAD.
@@ -107,13 +133,34 @@ func (p *Public) verify(w http.ResponseWriter, r *http.Request, name string) {
 	if reason == policy.ReasonRule {
 		d = st.Policy.Evaluate(name, &req)
 	}
-	p.respond(w, st, d.Allowed)
+	var dn denial
+	dn.ref.read(r.Header, st.IDHeader)
+	if !d.Allowed {
+		dn.page, dn.ip, dn.at = st.DenyPages.For(name), req.IP, start
+		if dn.page != nil {
+			dn.ref.generate()
+		}
+	}
+	p.respond(w, r, st, d.Allowed, &dn)
 	st.Recorder.Decision(EndpointVerify, d, req.IP, p.d.Clock.Now().Sub(start))
 	if d.Reason == policy.ReasonUnknownPolicy {
 		p.warn.Warn().Str("policy", truncate(name, maxLogName)).
 			Msg("verify for an unknown policy")
 	}
-	logDecision(p.d.Log, st, d, &req)
+	logDecision(p.d.Log, st, d, &req, &dn.ref)
+}
+
+// denied answers with the deny page of the named policy (the default page for an
+// unknown name) and decides nothing: nginx's auth_request drops the body of the auth
+// response, so its error_page fetches the page here. The reference is the proxy's
+// request ID, which the decision log line of the auth request has as well.
+func (p *Public) denied(w http.ResponseWriter, r *http.Request, name string) {
+	st := p.d.State.Current()
+	req, _ := p.request(r, st)
+	dn := denial{page: st.DenyPages.For(name), ip: req.IP, at: p.d.Clock.Now()}
+	dn.ref.read(r.Header, st.IDHeader)
+	dn.ref.generate()
+	p.respond(w, r, st, false, &dn)
 }
 
 // request builds the request from the peer and the client IP header. The reason is
@@ -131,18 +178,32 @@ func (p *Public) request(r *http.Request, st *State) (policy.Request, policy.Rea
 	return req, policy.ReasonRule
 }
 
-// respond writes the allow status with an empty body, or the deny status with
-// "Forbidden". Nothing in the response names the policy or rule: proxies pass a deny
-// response on to the client.
-func (p *Public) respond(w http.ResponseWriter, st *State, allowed bool) {
+// respond writes the allow status with an empty body, or the deny status with the deny
+// page (to a client that accepts HTML) or "Forbidden". Nothing in the response names
+// the policy or rule: proxies pass a deny response on to the client.
+func (p *Public) respond(w http.ResponseWriter, r *http.Request, st *State, allowed bool,
+	dn *denial,
+) {
 	if allowed {
 		w.WriteHeader(st.AllowStatus)
 		return
 	}
-	p.headers.set(w.Header())
+	if dn.page == nil || !acceptsHTML(r) {
+		p.headers.set(w.Header())
+		w.WriteHeader(st.DenyStatus)
+		// The status is sent; a client that went away is no error of ours.
+		_, _ = w.Write(p.headers.body) //nolint:errcheck // see above
+		return
+	}
+	p.headers.setHTML(w.Header())
 	w.WriteHeader(st.DenyStatus)
-	// The status is sent; a client that went away is no error of ours.
-	_, _ = w.Write(p.headers.body) //nolint:errcheck // see above
+	bp, ok := p.pages.Get().(*[]byte)
+	if !ok {
+		bp = new([]byte)
+	}
+	*bp = dn.page.appendTo((*bp)[:0], dn)
+	_, _ = w.Write(*bp) //nolint:errcheck // see above
+	p.pages.Put(bp)
 }
 
 // recoverDeny answers a panic with a deny and logs it with the stack.
@@ -153,7 +214,7 @@ func (p *Public) recoverDeny(w http.ResponseWriter, r *http.Request) {
 	}
 	logPanic(p.d.Log, r, v)
 	st := p.d.State.Current()
-	p.respond(w, st, false)
+	p.respond(w, r, st, false, &denial{})
 	st.Recorder.Decision(EndpointVerify, policy.Decision{Reason: policy.ReasonInternalError},
 		netip.Addr{}, 0)
 }

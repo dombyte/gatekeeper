@@ -75,15 +75,38 @@ type Rotate struct {
 	Compression string `yaml:"compression"`
 }
 
-// Request names the header that carries the client address of the original request.
+// Request names the headers the proxy sets on the auth request.
 type Request struct {
+	// ClientIPHeader carries the client address of the original request.
 	ClientIPHeader string `yaml:"client_ip_header"`
+	// IDHeader, when set, carries the proxy's request ID: the reference shown on the deny
+	// page and logged as ref.
+	IDHeader string `yaml:"id_header"`
 }
 
-// Response sets the status codes of decisions.
+// Response sets the status codes of decisions and the deny page.
 type Response struct {
-	AllowStatus int `yaml:"allow_status"`
-	DenyStatus  int `yaml:"deny_status"`
+	AllowStatus int      `yaml:"allow_status"`
+	DenyStatus  int      `yaml:"deny_status"`
+	DenyPage    DenyPage `yaml:"deny_page"`
+}
+
+// DenyPage is the optional HTML page of a deny: a default page and pages per policy.
+type DenyPage struct {
+	// Page is the default page; without a template a deny has the plain text body.
+	Page `yaml:",inline"`
+	// Policies override the template or data for the policies named by their keys.
+	Policies map[string]Page `yaml:"policies"`
+}
+
+// Page is an html/template file and the values its template sees as .Data.
+type Page struct {
+	// Template is the path of the template file.
+	Template string `yaml:"template"`
+	// Data are free values for the template.
+	Data map[string]string `yaml:"data"`
+	// Text is the content of the template file, read by Load.
+	Text string `yaml:"-"`
 }
 
 // GeoIP holds the optional paths of the MaxMind DB files.

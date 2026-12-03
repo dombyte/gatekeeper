@@ -1,0 +1,237 @@
+package api
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/binary"
+	"encoding/hex"
+	"fmt"
+	"html/template"
+	mrand "math/rand/v2"
+	"net/http"
+	"net/netip"
+	"strings"
+	"time"
+
+	"github.com/rs/zerolog"
+)
+
+// DenyPage is an HTML deny page, rendered from its template when the state is built. The
+// values of a request (client IP, time, reference) are slots between the rendered parts,
+// filled in when the page is written, so writing it allocates nothing.
+type DenyPage struct {
+	parts []pagePart
+}
+
+// pagePart is rendered text followed by a slot.
+type pagePart struct {
+	text []byte
+	slot pageSlot
+}
+
+// pageSlot is a request value written after a part.
+type pageSlot uint8
+
+// Slots; the last part has slotNone.
+const (
+	slotNone pageSlot = iota
+	slotClientIP
+	slotTime
+	slotRef
+)
+
+// PageTemplate is the template of a deny page and the values it sees as .Data.
+type PageTemplate struct {
+	// Name names the template in errors (its file).
+	Name string
+	// Text is the html/template source.
+	Text string
+	// Data are the operator's values.
+	Data map[string]string
+}
+
+// pageData is what a template sees. ClientIP, Time and Ref are markers when the page is
+// rendered, replaced by the request's values when it is written: they can be printed,
+// not compared or transformed.
+type pageData struct {
+	Data       map[string]string
+	Status     int
+	StatusText string
+	ClientIP   string
+	Time       string
+	Ref        string
+}
+
+// slotKeyLen is the length of the kind at the end of a marker.
+const slotKeyLen = 2
+
+// slotKeys are the marker suffixes of the slots.
+func slotKeys() map[string]pageSlot {
+	return map[string]pageSlot{"ip": slotClientIP, "tm": slotTime, "rf": slotRef}
+}
+
+// NewDenyPage renders t for the deny status. Missing .Data keys are errors. The request
+// values are rendered as markers of letters and digits, which html/template leaves
+// unchanged in every context; the values written in their place (an address, an RFC
+// 3339 time, a reference of letters, digits, '.', '_' and '-') need no escaping there.
+func NewDenyPage(t PageTemplate, status int) (*DenyPage, error) {
+	tmpl, err := template.New(t.Name).Option("missingkey=error").Parse(t.Text)
+	if err != nil {
+		return nil, fmt.Errorf("api: deny page: %w", err)
+	}
+	marker := "gk" + rand.Text() // the template's own text cannot contain it by accident
+	var buf bytes.Buffer
+	err = tmpl.Execute(&buf, pageData{
+		Data: t.Data, Status: status, StatusText: http.StatusText(status),
+		ClientIP: marker + "ip", Time: marker + "tm", Ref: marker + "rf",
+	})
+	if err != nil {
+		return nil, fmt.Errorf("api: deny page: %w", err)
+	}
+	return &DenyPage{parts: splitSlots(buf.Bytes(), []byte(marker))}, nil
+}
+
+// splitSlots splits a rendered page at its markers.
+func splitSlots(page, marker []byte) []pagePart {
+	keys := slotKeys()
+	var parts []pagePart
+	text := []byte{}
+	for {
+		i := bytes.Index(page, marker)
+		if i < 0 {
+			return append(parts, pagePart{text: append(text, page...)})
+		}
+		text = append(text, page[:i]...)
+		page = page[i+len(marker):]
+		if len(page) < slotKeyLen || keys[string(page[:slotKeyLen])] == slotNone {
+			text = append(text, marker...) // a marker cut by the template: keep it as text
+			continue
+		}
+		parts = append(parts, pagePart{text: text, slot: keys[string(page[:slotKeyLen])]})
+		text, page = []byte{}, page[slotKeyLen:]
+	}
+}
+
+// appendTo appends the page with the values of dn.
+func (p *DenyPage) appendTo(b []byte, dn *denial) []byte {
+	for _, part := range p.parts {
+		b = append(b, part.text...)
+		switch part.slot {
+		case slotClientIP:
+			b = appendClientIP(b, dn.ip)
+		case slotTime:
+			b = dn.at.UTC().AppendFormat(b, time.RFC3339)
+		case slotRef:
+			b = dn.ref.appendTo(b)
+		case slotNone:
+		}
+	}
+	return b
+}
+
+// appendClientIP appends ip, or "unknown" when the request named no valid client.
+func appendClientIP(b []byte, ip netip.Addr) []byte {
+	if !ip.IsValid() {
+		return append(b, "unknown"...)
+	}
+	return ip.AppendTo(b)
+}
+
+// DenyPages are the deny pages of a state: the default page and pages per policy. A nil
+// page means the plain text body.
+type DenyPages struct {
+	// Default is the page of policies without their own (nil: plain text).
+	Default *DenyPage
+	// Policies are the pages of single policies.
+	Policies map[string]*DenyPage
+}
+
+// For returns the page of the named policy.
+func (d DenyPages) For(policy string) *DenyPage {
+	if p, ok := d.Policies[policy]; ok {
+		return p
+	}
+	return d.Default
+}
+
+// denial is what a deny response shows: the page and the request's values.
+type denial struct {
+	page *DenyPage
+	ip   netip.Addr
+	at   time.Time
+	ref  requestRef
+}
+
+// Lengths of request references.
+const (
+	maxRefLen = 64
+	genRefLen = 16 // hex digits of a generated reference
+)
+
+// requestRef is the reference of one request, shown on the deny page and logged as ref:
+// the proxy's request ID, or one generated by gatekeeper.
+type requestRef struct {
+	header    string
+	gen       [genRefLen]byte
+	generated bool
+}
+
+// read takes the reference from the first value of header (canonical name) when it is
+// 1 to 64 letters, digits, '.', '_' or '-'; anything else is ignored.
+func (r *requestRef) read(h http.Header, header string) {
+	if header == "" {
+		return
+	}
+	if v := h[header]; len(v) > 0 && validRef(v[0]) {
+		r.header = v[0]
+	}
+}
+
+// refChars are the bytes a reference from the proxy may have: safe unescaped in every
+// html/template context and in a log line.
+const refChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"
+
+// validRef reports whether s may be shown and logged as a reference.
+func validRef(s string) bool {
+	if s == "" || len(s) > maxRefLen {
+		return false
+	}
+	for i := range len(s) {
+		if strings.IndexByte(refChars, s[i]) < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// generate sets a random reference unless the proxy sent one. It only has to be unique
+// enough to find a log line, so the runtime's fast generator is enough.
+func (r *requestRef) generate() {
+	if r.header != "" {
+		return
+	}
+	var raw [genRefLen / 2]byte
+	binary.BigEndian.PutUint64(raw[:], mrand.Uint64())
+	hex.Encode(r.gen[:], raw[:])
+	r.generated = true
+}
+
+// appendTo appends the reference (nothing when there is none).
+func (r *requestRef) appendTo(b []byte) []byte {
+	if r.generated {
+		return append(b, r.gen[:]...)
+	}
+	return append(b, r.header...)
+}
+
+// addTo adds the reference to a log event.
+func (r *requestRef) addTo(ev *zerolog.Event) *zerolog.Event {
+	switch {
+	case r.generated:
+		return ev.Bytes("ref", r.gen[:])
+	case r.header != "":
+		return ev.Str("ref", r.header)
+	default:
+		return ev
+	}
+}

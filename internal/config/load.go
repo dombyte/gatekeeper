@@ -103,6 +103,7 @@ func Load(path string, getenv func(string) string) (*Config, error) {
 	b.merge(abs, &main.SourceFile)
 	b.loadSources(abs, main.Sources, getenv)
 	b.finish()
+	b.errs = append(b.errs, readPages(abs, &cfg.Response.DenyPage)...)
 	b.errs = append(b.errs, validate(cfg)...)
 	if len(b.errs) > 0 {
 		return nil, fmt.Errorf("config: %w", errors.Join(b.errs...))
@@ -130,6 +131,7 @@ func readMain(path string, getenv func(string) string) (*MainFile, error) {
 	for i := range m.Sources {
 		m.Sources[i].Path = resolve(m.Sources[i].Path)
 	}
+	resolvePages(&m.Response.DenyPage, resolve)
 	return m, nil
 }
 

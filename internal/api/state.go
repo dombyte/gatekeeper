@@ -48,8 +48,13 @@ type State struct {
 	TrustedProxies *bart.Lite
 	// ClientIPHeader names the header with the client address (canonical form).
 	ClientIPHeader string
+	// IDHeader names the header with the proxy's request ID (canonical form; "" for
+	// none).
+	IDHeader string
 	// AllowStatus and DenyStatus are the response status codes.
 	AllowStatus, DenyStatus int
+	// DenyPages are the HTML deny pages.
+	DenyPages DenyPages
 	// LogIP and LogDecisions configure the decision log.
 	LogIP        IPMode
 	LogDecisions DecisionLog

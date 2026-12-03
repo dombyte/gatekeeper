@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"runtime/debug"
+	"strings"
 	"sync/atomic"
 
 	"github.com/rs/zerolog"
@@ -12,16 +13,24 @@ import (
 // responseHeaders are the preallocated header values of a deny response, so writing
 // them allocates nothing.
 type responseHeaders struct {
-	contentType, noSniff, noStore []string
-	// body is the body of a deny response.
+	contentType, htmlType, noSniff, noStore, csp []string
+	// body is the body of a deny response without a page.
 	body []byte
 }
+
+// pageCSP is the Content-Security-Policy of a deny page. The page is served on the
+// protected host, where every other resource is denied as well: it must be
+// self-contained (inline styles, data: images), and it runs no scripts.
+const pageCSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; " +
+	"base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 func newResponseHeaders() responseHeaders {
 	return responseHeaders{
 		contentType: []string{"text/plain; charset=utf-8"},
+		htmlType:    []string{"text/html; charset=utf-8"},
 		noSniff:     []string{"nosniff"},
 		noStore:     []string{"no-store"},
+		csp:         []string{pageCSP},
 		body:        []byte("Forbidden\n"),
 	}
 }
@@ -31,6 +40,25 @@ func (rh responseHeaders) set(h http.Header) {
 	h["Content-Type"] = rh.contentType
 	h["X-Content-Type-Options"] = rh.noSniff
 	h["Cache-Control"] = rh.noStore
+}
+
+// setHTML sets the headers of a deny page on h.
+func (rh responseHeaders) setHTML(h http.Header) {
+	h["Content-Type"] = rh.htmlType
+	h["X-Content-Type-Options"] = rh.noSniff
+	h["Cache-Control"] = rh.noStore
+	h["Content-Security-Policy"] = rh.csp
+}
+
+// acceptsHTML reports whether the client asks for HTML (a browser); API clients and
+// tools get the plain text body.
+func acceptsHTML(r *http.Request) bool {
+	for _, v := range r.Header["Accept"] {
+		if strings.Contains(v, "text/html") {
+			return true
+		}
+	}
+	return false
 }
 
 // health answers 200 while serving and 503 during shutdown.

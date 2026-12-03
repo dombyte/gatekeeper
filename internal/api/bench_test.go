@@ -35,6 +35,17 @@ func BenchmarkVerify(b *testing.B) {
 			}
 		})
 	}
+	st = pageState(b)
+	st.LogDecisions, st.Recorder = api.LogNone, nopRecorder{}
+	p, _ = newPublicHandler(b, st, nil)
+	r := browser("/verify/admin", "198.51.100.1", nil)
+	b.Run("deny page", func(b *testing.B) {
+		w := &nopWriter{h: http.Header{}}
+		b.ReportAllocs()
+		for b.Loop() {
+			p.ServeHTTP(w, r)
+		}
+	})
 }
 
 // nopRecorder records nothing.
