@@ -1,11 +1,13 @@
 package geoip
 
 import (
+	"bytes"
 	"net/netip"
 	"os"
 	"testing"
 	"time"
 
+	"github.com/maxmind/mmdbwriter/mmdbtype"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -75,13 +77,31 @@ func TestLoadCity(t *testing.T) {
 		{CIDR: "192.0.2.128/25", Continent: "EU", Country: "DE", Region: "BY", City: "Munich"},
 		{CIDR: "198.51.100.0/24", Country: "DE", Region: "HE", City: "Frankfurt am Main"},
 		{CIDR: "203.0.113.0/24", Country: "FR"},
+		// The same record as the first network: decoded once.
+		{CIDR: "100.64.0.0/24", Continent: "EU", Country: "DE", Region: "BY", City: "Munich"},
+		// Another record with the same location: one location.
+		{CIDR: "100.65.0.0/24", Record: mmdbtype.Map{
+			"continent":    mmdbtype.Map{"code": mmdbtype.String("EU")},
+			"country":      mmdbtype.Map{"iso_code": mmdbtype.String("DE")},
+			"subdivisions": mmdbtype.Slice{mmdbtype.Map{"iso_code": mmdbtype.String("BY")}},
+			"city":         mmdbtype.Map{"names": mmdbtype.Map{"en": mmdbtype.String("Munich")}},
+			"postal":       mmdbtype.Map{"code": mmdbtype.String("80331")},
+		}},
 	})
 	db, err := LoadCity(path)
 	require.NoError(t, err)
 	d := NewData(nil, db, nil)
-	assert.Len(t, d.Locations(), 3, "identical records share one location")
+	assert.Len(t, d.Locations(), 3, "identical locations share one entry")
 	id, ok := d.Location(ip("192.0.2.200"))
 	require.True(t, ok)
+	for _, addr := range []string{"100.64.0.1", "100.65.0.1"} {
+		other, ok := d.Location(ip(addr))
+		require.True(t, ok, addr)
+		assert.Equal(t, id, other, addr)
+	}
+	id0, ok := d.Location(ip("10.0.0.1"))
+	assert.False(t, ok)
+	assert.Zero(t, id0)
 	eu, _ := util.PackContinent("EU")
 	assert.Equal(t, Location{Country: pack("DE"), Continent: eu, Region: "DE-BY", City: "munich"},
 		d.Locations()[id])
@@ -163,6 +183,33 @@ func TestLoad_Errors(t *testing.T) {
 	require.Error(t, err)
 }
 
+// TestLoad_Broken checks that a corrupt file or a record of the wrong shape fails the
+// load instead of leaving networks out.
+func TestLoad_Broken(t *testing.T) {
+	t.Parallel()
+	corrupt := geoiptest.Write(t, "GeoLite2-Country", []geoiptest.Network{
+		{CIDR: "192.0.2.0/24", Country: "DE"},
+	})
+	data, err := os.ReadFile(corrupt)
+	require.NoError(t, err)
+	copy(data, bytes.Repeat([]byte{0xff}, 64)) // the search tree is at the start
+	require.NoError(t, os.WriteFile(corrupt, data, 0o600))
+	_, err = LoadCountry(corrupt)
+	require.ErrorContains(t, err, "search tree is corrupt")
+
+	broken := func(dbType string, rec mmdbtype.Map) string {
+		return geoiptest.Write(t, dbType, []geoiptest.Network{{CIDR: "192.0.2.0/24", Record: rec}})
+	}
+	country := mmdbtype.Map{"country": mmdbtype.String("DE")} // a string, not a map
+	_, err = LoadCountry(broken("GeoLite2-Country", country))
+	require.ErrorContains(t, err, "geoip: decode")
+	_, err = LoadCity(broken("GeoLite2-City", country))
+	require.ErrorContains(t, err, "geoip: decode")
+	asn := mmdbtype.Map{"autonomous_system_number": mmdbtype.String("64496")}
+	_, err = LoadASN(broken("GeoLite2-ASN", asn))
+	require.ErrorContains(t, err, "geoip: decode")
+}
+
 func TestLoader(t *testing.T) {
 	t.Parallel()
 	path := geoiptest.Write(t, "GeoLite2-Country", []geoiptest.Network{
@@ -195,6 +242,27 @@ func TestLoader(t *testing.T) {
 	_, _, err = l.Load(Paths{Country: path})
 	require.Error(t, err)
 	assert.Same(t, d3.country, l.country.db)
+
+	// A database that fails keeps all previous ones.
+	asn := geoiptest.Write(t, "GeoLite2-ASN", []geoiptest.Network{{CIDR: "192.0.2.0/24", ASN: 1}})
+	city := geoiptest.Write(t, "GeoLite2-City", []geoiptest.Network{
+		{CIDR: "192.0.2.0/24", Country: "DE"},
+	})
+	for _, p := range []Paths{
+		{Country: "/nonexistent.mmdb"}, {City: asn}, {City: city, ASN: city},
+	} {
+		_, _, err = l.Load(p)
+		require.Error(t, err, p)
+		assert.Same(t, d3.country, l.country.db)
+	}
+	all, changed, err := l.Load(Paths{Country: next, City: city, ASN: asn})
+	require.NoError(t, err)
+	assert.True(t, changed)
+	var kinds []string
+	for _, info := range all.Infos() {
+		kinds = append(kinds, info.Kind)
+	}
+	assert.Equal(t, []string{KindCountry, KindCity, KindASN}, kinds)
 
 	// Removing the database is a change.
 	d4, changed, err := l.Load(Paths{})

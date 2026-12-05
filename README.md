@@ -17,8 +17,8 @@ AS organisation), headers and the time of day.
   watched; a change applies completely or not at all.
 - **IP lists** from files and HTTPS URLs (refreshed, cached on disk), stored in
   [bart](https://github.com/gaissmai/bart) tables.
-- **GeoIP** from MaxMind DB files (MaxMind GeoLite2/GeoIP2, DB-IP Lite), loaded into bart
-  tables; nothing is bundled or downloaded.
+- **GeoIP** from MaxMind DB files (MaxMind GeoLite2/GeoIP2, DB-IP Lite), loaded into
+  compact range tables; nothing is bundled or downloaded.
 - **Fail closed:** an untrusted peer, a missing header, a broken list or configuration
   never opens the gate; a failed reload keeps the last good state.
 - **Deny page:** an optional HTML page (Go template) for browsers, per policy if needed,

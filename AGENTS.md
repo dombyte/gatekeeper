@@ -30,7 +30,7 @@ headers and the time of the decision.
   configuration.
 - **Data:** named **IP lists** (local files and remote URLs, refreshed on a schedule,
   stored in `bart.Lite`), optional **GeoIP** databases (Country, City, ASN; MaxMind DB
-  files loaded into `bart.Table`).
+  files loaded into sorted range tables).
 - **Output:** status `allow_status` (200) or `deny_status` (403), for browsers optionally
   with an HTML **deny page** (`html/template`, pre-rendered), a decision log line,
   Prometheus metrics.
@@ -155,7 +155,7 @@ internal/policy/         compiles Config + list tables + GeoIP into an immutable
                          policies by name, rules, matchers; Evaluate (the hot path)
 internal/iplist/         list text parser, file and URL sources (size limit, conditional
                          GET, cache), table build (bart.Lite), refreshers for URL sources
-internal/geoip/          MaxMind DB files → bart.Table (country, city locations, ASN),
+internal/geoip/          MaxMind DB files → range tables (country, city locations, ASN),
                          change-aware Loader; geoiptest writes small test databases
 internal/api/            State (what a request needs, swapped on reload), public and admin
                          handlers: peer check, client IP from trusted proxies,
@@ -201,7 +201,7 @@ internal/api       → policy, util, bart, zerolog
 internal/metrics   → policy (types), util, prometheus/client_golang
 internal/policy    → config (types only), util, bart
 internal/iplist    → util, bart, zerolog
-internal/geoip     → util, bart, maxminddb-golang/v2
+internal/geoip     → util, maxminddb-golang/v2
 internal/watch     → util, fsnotify, zerolog
 internal/logging   → zerolog, timberjack
 internal/config    → util, yaml (go.yaml.in/yaml/v4)
@@ -506,13 +506,17 @@ gatekeeper is a **long-running** process.
   file's metadata must match the key. Nothing is bundled or downloaded; an external
   updater replaces the files and the watcher reloads them.
 - Build: every network of the file (`Networks()`), decoding only the needed fields:
-  - Country → `bart.Table` of the ISO code packed as two bytes and the continent
-    (`continent.code`) packed as one.
-  - City → `bart.Table[uint32]`, an index into a slice of locations (country, continent,
-    region `CC-XXX` from the first subdivision, lowercased English city name).
-  - ASN → `bart.Table[uint32]`, the AS number; plus a map of AS number to organisation
-    (`autonomous_system_organization`) and of lowercased organisation to AS numbers, for
-    `asn_org` and `/check`.
+  - Country → the ISO code packed as two bytes and the continent (`continent.code`)
+    packed as one.
+  - City → an index into a slice of locations (country, continent, region `CC-XXX` from
+    the first subdivision, lowercased English city name).
+  - ASN → the AS number; plus the organisations (`autonomous_system_organization`)
+    sorted by AS number, for `/check` and, scanned case-insensitively, for `asn_org`.
+- Table (`ranges.go`): per address family a sorted slice of range starts and one of
+  `uint32` values covering the whole space (gaps are value 0, neighbours with the same
+  value are one entry), plus a bucket index of the first 16 address bits. A lookup is a
+  binary search within the address's bucket. The networks must come in ascending order
+  without overlap (the order of the tree walk); anything else fails the build.
 - `country` and `continent` use the Country database when set, else the City database. A
   network without a `country` takes its `registered_country` (anycast and some provider
   ranges have only that); a `country` rule therefore also matches those ranges. The
@@ -671,11 +675,15 @@ time.
   harder to read in a policy review. Combinators `all`/`any`/`not` make the matchers
   complete for boolean logic; new needs are new matchers. An `expr` matcher MAY be added
   later if a real case cannot be expressed.
-- **GeoIP in bart, not mmdb at request time:** measured on GeoLite2-City (5.8 M networks):
-  bart.Table 23 ns per lookup, mmdb reader 132 ns with decoding; both 0 allocations. bart
-  also gives one lookup per request and database, bitset checks for country sets, and the
-  same atomic swap as the lists. Cost: about 1 s build and roughly 100 MB for a City
-  file; `bart.Fast` was 2 ns faster for twice the memory and is not used.
+- **GeoIP in range tables, not mmdb at request time, not bart:** the mmdb reader took
+  132 ns per lookup with decoding. GeoIP networks never overlap, so the longest-prefix
+  match of a trie is not needed: sorted range starts with a 16-bit bucket index, after
+  merging neighbours with the same value, hold the same data in a third of the memory
+  of `bart.Table` (GeoLite2 Country + City + ASN: 155 MB → 53 MB; City 5.8 M networks
+  → 3.3 M ranges, 37 MB) with the same IPv4 lookup time (about 24 ns; IPv6 9 ns against
+  bart's 5 ns, still 0 allocations). Built tables were checked against bart at every
+  network boundary of the real files. The lookup is written once per family: through
+  a generic method it took 14 ns more. Cost: a build of about 1 s for a City file.
 - **Time from the snapshot's clock, read lazily:** a `time` matcher makes the decision
   depend on more than the request, so the time is an input of `Evaluate` like the
   headers: `Request.Time` when the caller names one (`/check`, `check --time`, tests),
@@ -966,6 +974,9 @@ Allowed package-level variables: `Err…` sentinels, and build info set by the l
 - Coverage (SHOULD): ≥ 70 % per package with logic, ≥ 80 % for packages with ≥ 5
   functions of complexity ≥ 5 (`policy`, `api`, `config`, `iplist`); pure wiring (`cmd`,
   `app`) is covered by the startup test instead.
+- Own data structures instead of a library (MUST): 100 % statement coverage of their
+  package, plus a randomized comparison with a reference implementation (`geoip`: the
+  range table against `bart.Table`, `TestTable_MatchesBart`).
 
 ---
 
