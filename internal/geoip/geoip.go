@@ -1,9 +1,10 @@
-// Package geoip loads MaxMind DB files (MaxMind GeoLite2/GeoIP2, DB-IP Lite) into
-// bart tables: country codes, city locations and AS numbers. The files are read once per
-// change and closed; a lookup is one table walk without allocation.
+// Package geoip loads MaxMind DB files (MaxMind GeoLite2/GeoIP2, DB-IP Lite) into range
+// tables: country codes, city locations and AS numbers. The files are read once per
+// change and closed; a lookup is a binary search within one bucket, without allocation.
 package geoip
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -12,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gaissmai/bart"
 	"github.com/oschwald/maxminddb-golang/v2"
 
 	"github.com/dombyte/gatekeeper/internal/util"
@@ -58,9 +58,9 @@ type Location struct {
 	City string
 }
 
-// CountryDB maps networks to places: the packed country and continent.
+// CountryDB maps networks to places: the packed country and continent (packPlace).
 type CountryDB struct {
-	table *bart.Table[place]
+	table table
 	info  Info
 }
 
@@ -78,21 +78,25 @@ func unpackPlace(v uint32) place {
 	return place{country: uint16(v), continent: uint8(v >> 16)} //nolint:mnd // see packPlace
 }
 
-// CityDB maps networks to locations.
+// CityDB maps networks to locations. The table holds location ID + 1 (0 is no data).
 type CityDB struct {
-	table     *bart.Table[uint32]
+	table     table
 	locations []Location
 	info      Info
 }
 
 // ASNDB maps networks to AS numbers and AS numbers to their organisation.
 type ASNDB struct {
-	table *bart.Table[uint32]
-	// orgs maps an AS number to its organisation name, byOrg a lowercased name to its
-	// AS numbers (sorted); both are built once per load.
-	orgs  map[uint32]string
-	byOrg map[string][]uint32
-	info  Info
+	table table
+	// orgs holds the AS numbers with an organisation name, sorted by number.
+	orgs []asOrg
+	info Info
+}
+
+// asOrg is an AS number and its organisation name.
+type asOrg struct {
+	asn uint32
+	org string
 }
 
 // countryRecord holds the fields read from Country and City records.
@@ -160,29 +164,29 @@ type asnRecord struct {
 
 // LoadCountry builds the country table from the Country (or City) database at path.
 func LoadCountry(path string) (*CountryDB, error) {
-	db := &CountryDB{table: new(bart.Table[place])}
+	var tb tableBuilder
 	info, err := build(path, KindCountry, func(res maxminddb.Result, cache offsetCache) error {
 		v, err := decodeCached(res, cache, func() (uint32, error) {
 			var rec countryRecord
 			err := res.Decode(&rec)
 			return packPlace(rec.place()), err
 		})
-		if err == nil && v != 0 {
-			db.table.Insert(res.Prefix(), unpackPlace(v))
+		if err != nil {
+			return err
 		}
-		return err
+		return tb.add(res.Prefix(), v)
 	})
 	if err != nil {
 		return nil, err
 	}
-	db.info = info
-	db.info.Networks = db.table.Size()
-	return db, checkNetworks(db.info)
+	info.Networks = tb.networks
+	return &CountryDB{table: tb.finish(), info: info}, checkNetworks(info)
 }
 
 // LoadCity builds the location table from the City database at path.
 func LoadCity(path string) (*CityDB, error) {
-	db := &CityDB{table: new(bart.Table[uint32])}
+	db := &CityDB{}
+	var tb tableBuilder
 	index := map[Location]uint32{}
 	info, err := build(path, KindCity, func(res maxminddb.Result, cache offsetCache) error {
 		id, err := decodeCached(res, cache, func() (uint32, error) {
@@ -192,16 +196,16 @@ func LoadCity(path string) (*CityDB, error) {
 			}
 			return db.locationID(index, rec.location()), nil
 		})
-		if err == nil {
-			db.table.Insert(res.Prefix(), id)
+		if err != nil {
+			return err
 		}
-		return err
+		return tb.add(res.Prefix(), id+1)
 	})
 	if err != nil {
 		return nil, err
 	}
-	db.info = info
-	db.info.Networks = db.table.Size()
+	db.table, db.info = tb.finish(), info
+	db.info.Networks = tb.networks
 	return db, checkNetworks(db.info)
 }
 
@@ -218,41 +222,41 @@ func (d *CityDB) locationID(index map[Location]uint32, loc Location) uint32 {
 
 // LoadASN builds the AS number table from the ASN database at path.
 func LoadASN(path string) (*ASNDB, error) {
-	db := &ASNDB{table: new(bart.Table[uint32]), orgs: map[uint32]string{}}
+	var tb tableBuilder
+	orgs := map[uint32]string{}
 	info, err := build(path, KindASN, func(res maxminddb.Result, cache offsetCache) error {
 		n, err := decodeCached(res, cache, func() (uint32, error) {
 			var rec asnRecord
 			err := res.Decode(&rec)
 			if err == nil && rec.Number != 0 && rec.Org != "" {
-				db.orgs[rec.Number] = rec.Org
+				orgs[rec.Number] = rec.Org
 			}
 			return rec.Number, err
 		})
-		if err == nil && n != 0 {
-			db.table.Insert(res.Prefix(), n)
+		if err != nil {
+			return err
 		}
-		return err
+		return tb.add(res.Prefix(), n)
 	})
 	if err != nil {
 		return nil, err
 	}
-	db.indexOrgs()
-	db.info = info
-	db.info.Networks = db.table.Size()
-	return db, checkNetworks(db.info)
+	info.Networks = tb.networks
+	return &ASNDB{table: tb.finish(), orgs: sortOrgs(orgs), info: info}, checkNetworks(info)
 }
 
-// indexOrgs builds byOrg from orgs.
-func (d *ASNDB) indexOrgs() {
-	d.byOrg = make(map[string][]uint32, len(d.orgs))
-	for n, org := range d.orgs {
-		key := strings.ToLower(org)
-		d.byOrg[key] = append(d.byOrg[key], n)
+// sortOrgs returns the organisations sorted by AS number.
+func sortOrgs(orgs map[uint32]string) []asOrg {
+	out := make([]asOrg, 0, len(orgs))
+	for n, org := range orgs {
+		out = append(out, asOrg{asn: n, org: org})
 	}
-	for _, numbers := range d.byOrg {
-		slices.Sort(numbers)
-	}
+	slices.SortFunc(out, func(a, b asOrg) int { return compareASN(a, b.asn) })
+	return out
 }
+
+// compareASN orders an organisation by its AS number.
+func compareASN(o asOrg, asn uint32) int { return cmp.Compare(o.asn, asn) }
 
 // build reads the database at path, checks its type and calls insert for every network
 // with data. Records shared by many networks are decoded once (cache by data offset).
@@ -386,12 +390,11 @@ func (d *Data) Continent(ip netip.Addr) (uint8, bool) {
 func (d *Data) place(ip netip.Addr) place {
 	ip = canonical(ip)
 	if d.country != nil {
-		p, _ := d.country.table.Lookup(ip)
-		return p
+		return unpackPlace(d.country.table.lookup(ip))
 	}
 	if d.city != nil {
-		if id, ok := d.city.table.Lookup(ip); ok {
-			loc := &d.city.locations[id]
+		if id := d.city.table.lookup(ip); id != 0 {
+			loc := &d.city.locations[id-1]
 			return place{country: loc.Country, continent: loc.Continent}
 		}
 	}
@@ -406,7 +409,10 @@ func (d *Data) Location(ip netip.Addr) (uint32, bool) {
 	if d.city == nil {
 		return 0, false
 	}
-	return d.city.table.Lookup(canonical(ip))
+	if id := d.city.table.lookup(canonical(ip)); id != 0 {
+		return id - 1, true
+	}
+	return 0, false
 }
 
 // Locations returns all locations; a location ID indexes this slice. Do not modify it.
@@ -431,7 +437,8 @@ func (d *Data) ASN(ip netip.Addr) (uint32, bool) {
 	if d.asn == nil {
 		return 0, false
 	}
-	return d.asn.table.Lookup(canonical(ip))
+	n := d.asn.table.lookup(canonical(ip))
+	return n, n != 0
 }
 
 // ASNOrg returns the organisation name of an AS number ("" when unknown).
@@ -439,16 +446,26 @@ func (d *Data) ASNOrg(asn uint32) string {
 	if d.asn == nil {
 		return ""
 	}
-	return d.asn.orgs[asn]
+	if i, ok := slices.BinarySearchFunc(d.asn.orgs, asn, compareASN); ok {
+		return d.asn.orgs[i].org
+	}
+	return ""
 }
 
-// ASNsOfOrg returns the AS numbers of an organisation, by its name compared
-// case-insensitively; nil when the ASN database has no such name. Do not modify it.
+// ASNsOfOrg returns the AS numbers of an organisation (sorted), by its whole name
+// compared case-insensitively; nil when the ASN database has no such name. It scans all
+// organisations: it is called when a policy is compiled, never per request.
 func (d *Data) ASNsOfOrg(name string) []uint32 {
 	if d.asn == nil {
 		return nil
 	}
-	return d.asn.byOrg[strings.ToLower(name)]
+	var out []uint32
+	for _, o := range d.asn.orgs {
+		if strings.EqualFold(o.org, name) {
+			out = append(out, o.asn)
+		}
+	}
+	return out
 }
 
 // Infos returns the descriptions of the loaded databases.
@@ -473,9 +490,6 @@ type fileID struct {
 
 // same reports whether the file at path is still the version recorded in f.
 func (f fileID) same(path string) bool {
-	if f.info == nil {
-		return false
-	}
 	now, err := os.Stat(path)
 	return err == nil && os.SameFile(f.info, now) && now.Size() == f.info.Size() &&
 		now.ModTime().Equal(f.info.ModTime())

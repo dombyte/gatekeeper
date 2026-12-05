@@ -31,6 +31,8 @@ type Network struct {
 	ASN uint32
 	// ASNOrg is the organisation of the AS (ASN databases).
 	ASNOrg string
+	// Record, when set, is written instead of the fields above (e.g. a broken record).
+	Record mmdbtype.Map
 }
 
 // Write creates a database of the given type (e.g. "GeoLite2-City") with networks in
@@ -48,7 +50,7 @@ func Write(t testing.TB, dbType string, networks []Network) string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := tree.Insert(ipnet, record(n)); err != nil {
+		if err := tree.Insert(ipnet, n.data()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -62,6 +64,14 @@ func Write(t testing.TB, dbType string, networks []Network) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+// data returns Record, else the record of the fields.
+func (n Network) data() mmdbtype.Map {
+	if n.Record != nil {
+		return n.Record
+	}
+	return record(n)
 }
 
 // record builds the data of one network in the GeoLite2 layout.
