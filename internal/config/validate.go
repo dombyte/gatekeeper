@@ -44,6 +44,7 @@ func validate(cfg *Config) []error {
 	v.logSettings(main)
 	v.lists()
 	v.policies()
+	v.clients()
 	return v.errs
 }
 

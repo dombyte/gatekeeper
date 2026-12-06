@@ -96,7 +96,7 @@ func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	root.PersistentFlags().StringVar(&c.logFormat, "log-format", "console",
 		"format of the messages before the configuration is loaded: console or json")
 	root.AddCommand(c.serveCommand(), c.validateCommand(), c.checkCommand(),
-		c.healthcheckCommand(), c.versionCommand())
+		c.healthcheckCommand(), c.tokenCommand(), c.versionCommand())
 	return root
 }
 

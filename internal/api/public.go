@@ -35,7 +35,8 @@ const (
 // pageBufSize is the initial size of a deny page buffer.
 const pageBufSize = 4 << 10
 
-// Public serves /verify/{policy}, /denied/{policy} and /health for the reverse proxy.
+// Public serves /verify/{policy}, /denied/{policy} and /health for the reverse proxy, and
+// /decide/{policy} for programs with a client token.
 type Public struct {
 	d        PublicDeps
 	warn     zerolog.Logger
@@ -67,7 +68,8 @@ func NewPublic(d PublicDeps, stopping *atomic.Bool) (*Public, error) {
 	return p, nil
 }
 
-// ServeHTTP serves /verify/<policy> and /denied/<policy> (any method) and GET /health;
+// ServeHTTP serves /verify/<policy> and /denied/<policy> (any method), POST
+// /decide/<policy> and GET /health;
 // anything else is 404.
 // The endpoints are matched directly: a ServeMux allocates per request. A panic is
 // answered with a deny.
@@ -78,6 +80,8 @@ func (p *Public) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.verify(w, r, name)
 	case endpointDenied:
 		p.denied(w, r, name)
+	case EndpointDecide:
+		p.decide(w, r, name)
 	case endpointHealth:
 		p.health(w, r)
 	default:
@@ -92,9 +96,9 @@ const (
 	endpointDenied = "denied"
 )
 
-// publicEndpoint returns the endpoint of r and, for /verify/<policy>, the policy name;
-// "" when r matches no endpoint. /verify without a name is no endpoint: the proxy always
-// names the policy, so nothing it forwards decides which rules apply.
+// publicEndpoint returns the endpoint of r and, for /verify, /denied and /decide, the
+// policy name; "" when r matches no endpoint. /verify without a name is no endpoint: the
+// proxy always names the policy, so nothing it forwards decides which rules apply.
 func publicEndpoint(r *http.Request) (endpoint, name string) {
 	path := r.URL.Path
 	if name, ok := strings.CutPrefix(path, "/verify/"); ok {
@@ -102,6 +106,9 @@ func publicEndpoint(r *http.Request) (endpoint, name string) {
 	}
 	if name, ok := strings.CutPrefix(path, "/denied/"); ok {
 		return named(endpointDenied, name)
+	}
+	if name, ok := strings.CutPrefix(path, "/decide/"); ok {
+		return named(EndpointDecide, name)
 	}
 	if path == "/health" && isRead(r.Method) {
 		return endpointHealth, ""

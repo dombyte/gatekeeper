@@ -80,6 +80,7 @@ type MainFile struct {
 type SourceFile struct {
 	Lists    map[string][]ListSource `yaml:"lists"`
 	Policies map[string][]Rule       `yaml:"policies"`
+	Clients  map[string]Client       `yaml:"clients"`
 }
 
 // Load reads the main file at path and its sources and returns the validated
@@ -98,6 +99,7 @@ func Load(path string, getenv func(string) string) (*Config, error) {
 	cfg := newConfig(abs, main)
 	b := &builder{
 		cfg: cfg, lists: map[string]string{}, policies: map[string]string{},
+		clients: map[string]string{},
 	}
 	cfg.TrustedProxies, b.errs = parseProxies(abs, main.TrustedProxies)
 	b.merge(abs, &main.SourceFile)
@@ -168,9 +170,9 @@ func newConfig(path string, m *MainFile) *Config {
 // builder merges the lists and policies of all files, remembering where each
 // name was defined.
 type builder struct {
-	cfg             *Config
-	lists, policies map[string]string
-	errs            []error
+	cfg                      *Config
+	lists, policies, clients map[string]string
+	errs                     []error
 }
 
 // loadSources reads every file of the sources (a file, or the YAML files of a
@@ -260,7 +262,7 @@ func sameFile(a, b string) bool {
 	return errA == nil && errB == nil && os.SameFile(ai, bi)
 }
 
-// merge adds the lists and policies of file f; a name defined twice is an error
+// merge adds the lists, policies and clients of file f; a name defined twice is an error
 // naming both files.
 func (b *builder) merge(file string, f *SourceFile) {
 	resolve := resolver(filepath.Dir(file))
@@ -275,6 +277,13 @@ func (b *builder) merge(file string, f *SourceFile) {
 		if b.claim(b.policies, "policy", name, file, "policies."+name) {
 			b.cfg.Policies = append(b.cfg.Policies,
 				Policy{Name: name, File: file, Rules: f.Policies[name]})
+		}
+	}
+	for _, name := range sortedKeys(f.Clients) {
+		if b.claim(b.clients, "client", name, file, "clients."+name) {
+			c := f.Clients[name]
+			c.Name, c.File = name, file
+			b.cfg.Clients = append(b.cfg.Clients, c)
 		}
 	}
 }
@@ -295,11 +304,13 @@ func (b *builder) claim(seen map[string]string, kind, name, file, path string) b
 	return true
 }
 
-// finish sorts lists and policies by name and applies the source defaults.
+// finish sorts lists, policies and clients by name.
 func (b *builder) finish() {
 	slices.SortFunc(b.cfg.Lists, func(a, c List) int { return strings.Compare(a.Name, c.Name) })
 	slices.SortFunc(b.cfg.Policies,
 		func(a, c Policy) int { return strings.Compare(a.Name, c.Name) })
+	slices.SortFunc(b.cfg.Clients,
+		func(a, c Client) int { return strings.Compare(a.Name, c.Name) })
 }
 
 // resolveSources makes the file of every source absolute and applies the defaults.

@@ -14,6 +14,8 @@ import (
 // them allocates nothing.
 type responseHeaders struct {
 	contentType, htmlType, noSniff, noStore, csp []string
+	// jsonType, post and bearer are the headers of /decide answers.
+	jsonType, post, bearer []string
 	// body is the body of a deny response without a page.
 	body []byte
 }
@@ -31,6 +33,9 @@ func newResponseHeaders() responseHeaders {
 		noSniff:     []string{"nosniff"},
 		noStore:     []string{"no-store"},
 		csp:         []string{pageCSP},
+		jsonType:    []string{"application/json"},
+		post:        []string{http.MethodPost},
+		bearer:      []string{`Bearer realm="gatekeeper"`},
 		body:        []byte("Forbidden\n"),
 	}
 }

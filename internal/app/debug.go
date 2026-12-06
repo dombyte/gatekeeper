@@ -20,6 +20,7 @@ type debugState struct {
 	Applied         time.Time     `json:"applied"`
 	Policies        []debugPolicy `json:"policies"`
 	Lists           []debugList   `json:"lists"`
+	Clients         []debugClient `json:"clients"`
 	GeoIP           []geoInfo     `json:"geoip"`
 	RestartRequired []string      `json:"restart_required"`
 	LastReload      debugReload   `json:"last_reload"`
@@ -40,6 +41,12 @@ type debugList struct {
 	Entries4 int                   `json:"entries_ipv4"`
 	Entries6 int                   `json:"entries_ipv6"`
 	Sources  []iplist.SourceStatus `json:"sources"`
+}
+
+// debugClient is a client of /decide without its token hash.
+type debugClient struct {
+	Name     string   `json:"name"`
+	Policies []string `json:"policies"`
 }
 
 type debugReload struct {
@@ -81,6 +88,9 @@ func (a *App) storeDebug(cfg *config.Config, snap *policy.Snapshot,
 			Name: l.Name, Entries4: built.Table.Size4(),
 			Entries6: built.Table.Size6(), Sources: built.Sources,
 		})
+	}
+	for _, c := range cfg.Clients {
+		d.Clients = append(d.Clients, debugClient{Name: c.Name, Policies: c.Policies})
 	}
 	a.debug.Store(d)
 }

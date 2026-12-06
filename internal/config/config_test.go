@@ -44,8 +44,11 @@ func TestLoad_ExampleConfig(t *testing.T) {
 	t.Parallel()
 	cfg, err := Load("../../example/config.yaml", env(map[string]string{"API_KEY": "k"}))
 	require.NoError(t, err)
-	assert.Len(t, cfg.Files, 3)
+	assert.Len(t, cfg.Files, 4)
 	assert.Len(t, cfg.SourceDirs, 1)
+	require.Len(t, cfg.Clients, 1)
+	assert.Equal(t, "shop-backend", cfg.Clients[0].Name)
+	assert.Equal(t, StringList{"shop", "admin-login"}, cfg.Clients[0].Policies)
 	assert.Equal(t, []string{"admins", "api-clients", "blocklist", "office"}, listNames(cfg))
 	assert.Len(t, cfg.Policies, 11)
 	bl := cfg.Lists[2]

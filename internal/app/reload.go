@@ -115,7 +115,7 @@ func (a *App) apply(ctx context.Context, trigger string, cfg *config.Config) err
 		AllowStatus: cfg.Response.AllowStatus, DenyStatus: cfg.Response.DenyStatus,
 		DenyPages: pages,
 		LogIP:     ipMode(cfg.Log.IP), LogDecisions: decisionLog(cfg.Log.Decisions),
-		Recorder: a.metrics.Bind(snap, geo.HasCountry()),
+		Recorder: a.metrics.Bind(snap, geo.HasCountry()), Clients: clients(cfg),
 	})
 	a.cfg = cfg
 	a.lists.Commit()

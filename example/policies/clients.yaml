@@ -1,0 +1,28 @@
+# Clients: programs without forward auth (an application's login, a mail or game
+# server, a VPN hook) that ask gatekeeper for a decision themselves:
+#
+#   POST /decide/<policy>  on the public listener (server.listen)
+#   Authorization: Bearer <token>
+#   {"ip": "203.0.113.7", "headers": {"User-Agent": "…"}}
+#
+#   → allow_status (200)  {"allowed":true,"ref":"…"}
+#   → deny_status  (403)  {"allowed":false,"ref":"…"}
+#   → 401 without a body for a missing or unknown token
+#
+# Anything but allow_status is a deny: a body that is not valid JSON, an ip that is no
+# address, or a policy the client may not ask for is answered with deny_status. The
+# reference (`ref`) is in the decision log line; the request ID of request.id_header is
+# used when the program sends one.
+#
+# A client is only stored as the SHA-256 of its token, so this file gives no token away.
+# `gatekeeper token` creates a token and prints both: the token goes to the program,
+# the hash comes here as `token` (the token itself is refused). Names must be unique
+# across all files; changes apply at runtime.
+
+clients:
+  # The SHA-256 of the token, never the token itself. Replace it with the hash printed
+  # by `gatekeeper token`; nobody knows the token of this one.
+  shop-backend:
+    token: e3f9410b5ff8966f430cf917f004d360f190d245c6f160c6f5b967880dc83f80
+    # The policies the client may ask for (required); any other name is a deny.
+    policies: [shop, admin-login]

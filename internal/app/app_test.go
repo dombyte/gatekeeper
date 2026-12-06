@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,6 +56,8 @@ policies:
   admin: [{name: admins, allow: {list: admins}}]
   open: [{name: de, allow: {country: [DE]}}]
 `,
+		// The hash of "app-token", upper case: config accepts both cases.
+		"policies/clients.yaml": "clients:\n  app: {token: 7F14C33DFE13AC4AF4884E14DA5760F9B930205AA8055478C3E74296470D71AF, policies: [admin]}\n",
 	}
 	for name, content := range files {
 		path := filepath.Join(dir, name)
@@ -86,6 +89,26 @@ func verify(a *App, ip, name string) int {
 	return w.Code
 }
 
+// decide asks /decide/<name> as the client with token for ip.
+func decide(a *App, token, ip, name string) int {
+	r := httptest.NewRequest(http.MethodPost, "/decide/"+name,
+		strings.NewReader(`{"ip":"`+ip+`"}`))
+	r.RemoteAddr = "192.0.2.200:1234"
+	r.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	a.public.Handler.ServeHTTP(w, r)
+	return w.Code
+}
+
+func TestApp_Decide(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, setup(t, "127.0.0.1:0", "127.0.0.1:0"))
+	assert.Equal(t, http.StatusOK, decide(a, "app-token", "192.0.2.10", "admin"))
+	assert.Equal(t, http.StatusForbidden, decide(a, "app-token", "192.0.2.11", "admin"))
+	assert.Equal(t, http.StatusForbidden, decide(a, "app-token", "192.0.2.11", "open"))
+	assert.Equal(t, http.StatusUnauthorized, decide(a, "other", "192.0.2.10", "admin"))
+}
+
 func TestApp_StartupAndVerify(t *testing.T) {
 	t.Parallel()
 	a := newApp(t, setup(t, "127.0.0.1:0", "127.0.0.1:0"))
@@ -99,7 +122,9 @@ func TestApp_StartupAndVerify(t *testing.T) {
 	var d debugState
 	require.NoError(t, json.Unmarshal(raw, &d))
 	assert.Len(t, d.Policies, 2)
-	assert.Len(t, d.Files, 2)
+	assert.Len(t, d.Files, 3)
+	assert.Equal(t, []debugClient{{Name: "app", Policies: []string{"admin"}}}, d.Clients)
+	assert.NotContains(t, string(raw), "token")
 	assert.Equal(t, "admins", d.Lists[0].Name)
 	assert.Equal(t, 1, d.Lists[0].Entries4)
 	assert.Equal(t, "country", d.GeoIP[0].Kind)
