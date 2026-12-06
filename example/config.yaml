@@ -105,11 +105,12 @@ geoip:
   city: /data/geoip/GeoLite2-City.mmdb
   asn: /data/geoip/GeoLite2-ASN.mmdb
 
-# Further files with lists and policies. A directory loads every *.yaml/*.yml
-# in it (not recursive), in name order. Relative paths are relative to this file.
-# Names of lists and policies must be unique across all files.
+# Further files with lists, policies and clients (programs that ask on /decide, see
+# policies/clients.yaml). A directory loads every *.yaml/*.yml in it (not recursive),
+# in name order. Relative paths are relative to this file.
+# Names of lists, policies and clients must be unique across all files.
 sources:
   - path: policies/
 
-# Lists and policies MAY also be defined here, exactly as in a source file.
+# Lists, policies and clients MAY also be defined here, exactly as in a source file.
 # See example/policies/ for their format.

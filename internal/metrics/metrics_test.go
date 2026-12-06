@@ -75,15 +75,17 @@ func TestRecorder(t *testing.T) {
 	d.Country = de
 	r.Decision("verify", d, v6, time.Millisecond)
 	r.Decision("check", policy.Decision{Reason: policy.ReasonUntrustedPeer}, netip.Addr{}, 0)
+	r.Decision("decide", policy.Decision{Reason: policy.ReasonBadRequest}, netip.Addr{}, 0)
 
 	req := m.requestVec.WithLabelValues
 	assert.InDelta(t, 1, testutil.ToFloat64(req("verify", "allow", "rule", "4")), 0)
 	assert.InDelta(t, 1, testutil.ToFloat64(req("verify", "deny", "rule", "6")), 0)
 	assert.InDelta(t, 1, testutil.ToFloat64(req("check", "deny", "untrusted_peer", "none")), 0)
+	assert.InDelta(t, 1, testutil.ToFloat64(req("decide", "deny", "bad_request", "none")), 0)
 	assert.InDelta(t, 1, testutil.ToFloat64(m.policyVec.WithLabelValues("a", "allow")), 0)
 	assert.InDelta(t, 1, testutil.ToFloat64(m.ruleVec.WithLabelValues("b", "#1", "deny")), 0)
 	assert.InDelta(t, 1, testutil.ToFloat64(m.countries.vec.WithLabelValues("DE", "deny")), 0)
-	assert.InDelta(t, 1, testutil.ToFloat64(m.countries.vec.WithLabelValues("unknown", "deny")), 0)
+	assert.InDelta(t, 2, testutil.ToFloat64(m.countries.vec.WithLabelValues("unknown", "deny")), 0)
 	assert.InDelta(t, 1, testutil.ToFloat64(m.countries.vec.WithLabelValues("unknown", "allow")), 0)
 
 	clock.After(90 * time.Second)
@@ -100,7 +102,7 @@ func TestRecorder(t *testing.T) {
 	}
 	assert.NotContains(t, out, `country="AT"`, "only seen countries appear")
 	assert.NotContains(t, out, `reason="untrusted_peer",endpoint="verify"`)
-	assert.Equal(t, 3, strings.Count(out, "gatekeeper_requests_total{"), "only used series")
+	assert.Equal(t, 4, strings.Count(out, "gatekeeper_requests_total{"), "only used series")
 }
 
 func TestBind_DeletesRemovedSeries(t *testing.T) {

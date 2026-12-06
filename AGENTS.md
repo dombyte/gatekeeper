@@ -23,7 +23,9 @@ headers and the time of the decision.
 
 - **Input:** one HTTP request per proxied request on `/verify/<policy>`: the proxy names
   the **policy** for the location or router the request matched, and sends the client IP
-  in a forwarded header plus the headers of the original request.
+  in a forwarded header plus the headers of the original request. Programs without
+  forward auth ask `POST /decide/<policy>` with a client token and name the client IP
+  and headers in a JSON body.
 - **Decision:** the named policy's **rules** are checked top to bottom, the first matching
   rule decides; nothing matches, or an unknown policy → deny. Host, path and method of the
   original request are never read: which host and path use which policy is the proxy's
@@ -159,8 +161,9 @@ internal/geoip/          MaxMind DB files → range tables (country, city locati
                          change-aware Loader; geoiptest writes small test databases
 internal/api/            State (what a request needs, swapped on reload), public and admin
                          handlers: peer check, client IP from trusted proxies,
-                         /verify/{policy}, /denied/{policy}, /check, /debug/state, /reload,
-                         /health, /metrics; deny pages (rendered once, request values in
+                         /verify/{policy}, /denied/{policy}, /decide/{policy} (client
+                         tokens by SHA-256), /check, /debug/state, /reload, /health,
+                         /metrics; deny pages (rendered once, request values in
                          slots), recovery, admin token, decision log, server settings
 internal/metrics/        Prometheus registry (owned, never the global one) and collectors
 internal/watch/          directory watcher: change detection by file identity, debounce
@@ -235,8 +238,8 @@ gatekeeper has no database. What exists at runtime, and who writes it:
 
 - **State** (`*api.State`): the compiled policy (`*policy.Snapshot`: policies, rules,
   matchers, list tables, GeoIP lookups), the trusted proxies, the forwarded header
-  names, the status codes, the decision-log settings and the metrics recorder bound to
-  this policy. Immutable once built. Held in one `atomic.Pointer` in `app`; **written
+  names, the status codes, the decision-log settings, the metrics recorder bound to
+  this policy and the clients of `/decide` by token hash. Immutable once built. Held in one `atomic.Pointer` in `app`; **written
   only by the reloader goroutine**, read by every request with one atomic load. A request
   uses the state it loaded until it ends, also across a reload.
 - **List tables** (`*bart.Lite` per list): built by `iplist` with `Insert` on a private
@@ -326,7 +329,8 @@ gatekeeper is a **long-running** process.
   directory whose `*.yaml`/`*.yml` are read in name order, not recursive). Template with
   every option: `example/config.yaml` and `example/policies/`. Main file keys: `version`,
   `server`, `admin`, `log`, `cache_dir`, `trusted_proxies`, `request`, `response`,
-  `geoip`, `sources`, `lists`, `policies`. Source files: `lists` and `policies` only.
+  `geoip`, `sources`, `lists`, `policies`, `clients`. Source files: `lists`, `policies`
+  and `clients` only.
 - Decoding is strict: unknown keys and type errors name file, path and line, e.g.
   `policies/policies.yaml: policies.admin[0].allow.lisst: unknown key (line 14)`;
   validation errors name file and path. Durations are strings with a unit; sizes are
@@ -372,7 +376,9 @@ gatekeeper is a **long-running** process.
   template files are readable (rendering is checked when the state is built, also by
   `validate`); URL sources are `https://`
   only; `refresh` ≥ 1m; sizes > 0; `refresh`, `timeout` and `headers` only on URL
-  sources.
+  sources; client names unique across all files and like policy names, `token`
+  the SHA-256 of the token, 64 hex digits (either case; the token itself is refused) and different for every client, `policies` not empty and
+  every entry an existing policy.
 - **Restart-only:** `version`, `server.*`, `admin.*`, `log.*` except `log.ip` and
   `log.decisions`. Everything else is applied at runtime.
 - `example/config.yaml` and `example/policies/` stay complete, commented and valid
@@ -396,7 +402,7 @@ gatekeeper is a **long-running** process.
 - Forwarded host, URI and method headers are not read: nothing the client can get
   forwarded selects the rules. Policy names are case-sensitive.
 - The public handler matches its paths directly (a `ServeMux` allocates per request);
-  `/verify`, `/verify/` without a name, a name with a `/` (also for `/denied/`) and any
+  `/verify`, `/verify/` without a name, a name with a `/` (also for `/denied/` and `/decide/`) and any
   other path are 404.
 - The header matcher sees the headers of the auth request, which the proxies copy from the
   original request.
@@ -404,6 +410,27 @@ gatekeeper is a **long-running** process.
   path it matches must be the path the backend serves (README "Reverse proxy setup":
   a deny catch-all, Traefik `encodedCharacters`). `test/proxy/run.sh` checks the
   repository's setups for path tricks.
+
+### Programs without forward auth (`/decide/{policy}`)
+- `POST /decide/<policy>` on the public listener with `Authorization: Bearer <token>`
+  and the body `{"ip": "…", "headers": {"Name": "value"}}` (≤ 64 KiB, unknown fields
+  refused, `headers` optional). The client is found by the SHA-256 of the token
+  (`clients.<name>.token`, which holds only that hash); a missing, malformed or unknown token, or more than
+  one `Authorization` header, is `401` with `WWW-Authenticate: Bearer` and no body,
+  and is neither decided, logged as a decision nor counted (a sampled warning names the
+  peer). Another method is `405` with `Allow: POST`.
+- No peer check and no client IP header: the token identifies the caller, the body
+  names the client (unmapped, zones refused, as in `/check`). Body headers are set with
+  their canonical names; the evaluation is the one of `/verify`, also the time.
+- A policy the client is not configured for is denied as `unknown_policy` (the answer
+  does not reveal which policies exist); a body that does not decode or an IP that does
+  not parse is `bad_request`.
+- Answer: `allow_status` with `{"allowed":true,"ref":"…"}` or `deny_status` with
+  `{"allowed":false,"ref":"…"}` (`application/json`, `no-store`, `nosniff`); never a
+  policy, rule or error text. The reference is the first value of `request.id_header`
+  of the decide request when it is a plain token, otherwise generated, on every answer.
+- Logged and counted like `/verify` (`endpoint="decide"`), the decision log line with
+  `client`.
 
 ### Deny page
 - A deny is answered with the deny page of the named policy (its own, else the default;
@@ -536,6 +563,8 @@ Public listener (`server.listen`):
   `deny_status` with the body `Forbidden` (`text/plain`) or the deny page. No details
   about the policy or rule in the response (proxies pass a deny response to the client).
 - `/denied/{policy}`: any method; the deny page, see "Deny page".
+- `POST /decide/{policy}`: for programs with a client token, see "Programs without
+  forward auth".
 - `GET /health`: 200 `{"status":"ok"}` while serving, 503 during shutdown.
 
 Admin listener (`admin.listen`; with `admin.token` every endpoint except `/health` needs
@@ -552,7 +581,8 @@ are refused, `http.CrossOriginProtection`):
 - `GET /debug/state`: configuration files, policies with their flattened rules, lists with
   IPv4/IPv6 sizes (`Size4`/`Size6`, never by iterating) and per-source status (up,
   entries, last success, last error, error count), GeoIP databases (type, path, build
-  date, networks), last reload (time, trigger, result, error), pending restart fields.
+  date, networks), the clients with their policies (no token hashes), last reload
+  (time, trigger, result, error), pending restart fields.
   It contains no secrets: no tokens, no header values, URLs without userinfo and query.
 - `POST /reload`: runs the reload pipeline now and returns its result (200 or 500 with
   the error); every URL source is also asked to refetch, and its new data is applied when
@@ -572,7 +602,8 @@ are refused, `http.CrossOriginProtection`):
   `log.rotate` (`max_size_mb`, `max_age_days`, `max_backups`, `compression`:
   `none`/`gzip`/`zstd`; timberjack). The file is opened in append mode, never truncated.
 - Decision log (`log.decisions`: `deny` default, `all`, `none`) at info: `decision`,
-  `reason`, `policy`, `rule`, `ref` when there is one, `ip`, and `country` when known.
+  `reason`, `policy`, `rule`, `ref` when there is one, `ip`, `country` when known, and
+  `client` for `/decide`.
   Header values are never logged (`ref` from `request.id_header` is checked to be a
   plain token first).
 - `log.ip`: `full` (default), `truncate` (IPv4 to /24, IPv6 to /48), `none` (field
@@ -594,7 +625,7 @@ time.
 | `gatekeeper_build_info` | `version`, `commit`, `go_version` | always 1 |
 | `gatekeeper_start_time_seconds` | | process start (Unix time) |
 | `gatekeeper_uptime_seconds` | | seconds since start |
-| `gatekeeper_requests_total` | `endpoint`, `decision`, `reason`, `ip_version` | decisions; `endpoint` `verify` or `check`, `ip_version` 4, 6 or `none` |
+| `gatekeeper_requests_total` | `endpoint`, `decision`, `reason`, `ip_version` | decisions; `endpoint` `verify`, `check` or `decide`, `ip_version` 4, 6 or `none` |
 | `gatekeeper_requests_by_country_total` | `country`, `decision` | only with a country source; `unknown` without data |
 | `gatekeeper_policy_requests_total` | `policy`, `decision` | decisions per policy |
 | `gatekeeper_rule_matches_total` | `policy`, `rule`, `action` | which rule decided |
@@ -635,14 +666,16 @@ time.
 - `gatekeeper serve`: section 6.
 - `gatekeeper validate`: loads and validates the config, parses the local list files and
   opens the GeoIP files (URL sources are not fetched: `not checked`); prints the policies in
-  name order with their flattened rules, the lists with sizes and sources, and the
-  GeoIP databases. Exit 0 valid, 1 invalid.
+  name order with their flattened rules, the lists with sizes and sources, the clients
+  with their policies, and the GeoIP databases. Exit 0 valid, 1 invalid.
 - `gatekeeper check`: loads everything like `serve` (URL sources fetched, cache read but
   not written), evaluates one request from flags (`--policy` and `--ip` required, repeated
   `--header K=V`, `--time` RFC 3339, default now) and prints
   the decision. Exit 0 allowed, 2 denied, 1 error.
 - `gatekeeper healthcheck`: GET `/health` of the admin listener (a wildcard address is
   reached on loopback), exit 0 when it answers 200; the image's `HEALTHCHECK`.
+- `gatekeeper token`: prints a new client token (`crypto/rand.Text`, 128 bits) and its
+  SHA-256 for `clients.<name>.token`; needs no configuration.
 - `gatekeeper version` (also `--version`, `-v`): build info.
 - `--log-format console|json` on every command (messages before the configuration is
   loaded); `gatekeeper` without a command prints help and exits 1.
@@ -766,6 +799,21 @@ time.
   handled differently by each proxy (some retry, some pass it on); a deny is the same for
   all.
 
+- **`/decide` for programs without forward auth, with hashed tokens:** a program that
+  is not behind a proxy cannot be checked by its address, so it is authenticated by a
+  token and names the client in the body. The configuration holds only the token's
+  SHA-256, so a configuration file, backup or `/debug/state` that leaks gives no access.
+  A plain hash, not bcrypt/argon2: tokens are 128 random bits from `gatekeeper token`,
+  so a fast hash cannot be reversed, and a slow one would cost milliseconds per request
+  and make the endpoint a CPU sink for wrong tokens. The client is a map lookup by the
+  hash of the presented token; its timing tells an attacker only about hashes of their
+  own guesses. Tokens and clients are runtime configuration (rotation by reload);
+  `policies` is required, so a new client can ask for nothing by accident. The answer is
+  minimal (decision and reference): the program may pass it on to its user.
+  Rejected: a separate listener (one more port for one endpoint), the admin `/check` (its
+  token also unlocks `/reload`), a peer allow-list per client (YAGNI, the proxy or a
+  firewall can do it).
+
 Design decisions that are not obvious from the code go here, not into long code comments.
 
 ---
@@ -880,8 +928,9 @@ Allowed package-level variables: `Err…` sentinels, and build info set by the l
 
 - Secrets: env vars via `${VAR}`; never in committed files, never logged.
 - Input validation at the boundary: config load (field paths), peer and client IP in
-  `api` (section 7), `/check` body (size, JSON, fields).
-- Only peers in `trusted_proxies` may ask for decisions or name the client.
+  `api` (section 7), `/check` and `/decide` bodies (size, JSON, fields).
+- Only peers in `trusted_proxies` may ask for decisions on `/verify` or name the client
+  there; on `/decide` only a configured client token may (stored as its SHA-256).
 - The admin listener defaults to `127.0.0.1:9090`; exposing it needs `admin.token`
   (README says so). Debug endpoints are never on the public listener.
 - HTTP servers: read/write/idle timeouts from `server`, `MaxHeaderBytes` 32 KiB.
@@ -945,7 +994,9 @@ Allowed package-level variables: `Err…` sentinels, and build info set by the l
 - Security behaviour has explicit regression tests: every case in section 7 "Request
   handling" (spoofed `X-Forwarded-For`, untrusted peer, only trusted proxies, missing or
   unparsable client IP, unknown and malformed policy names (also a rule name), forwarded host/URI/method
-  ignored), the removed configuration keys failing to load, a failed list or reload
+  ignored), `/decide` (no, wrong or hashed token is 401 without a decision, a policy the
+  client may not ask for and a broken body are denies), the removed configuration keys
+  failing to load, a failed list or reload
   keeping the old snapshot, an empty config denying everything. `test/proxy/run.sh`
   covers path tricks through each proxy (encoded traversal, dot segments, `//`) and the
   deny catch-all.

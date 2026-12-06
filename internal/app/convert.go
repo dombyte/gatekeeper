@@ -1,6 +1,8 @@
 package app
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"maps"
 	"net/http"
@@ -202,5 +204,23 @@ func mergeData(base, over map[string]string) map[string]string {
 	out := make(map[string]string, len(base)+len(over))
 	maps.Copy(out, base)
 	maps.Copy(out, over)
+	return out
+}
+
+// clients returns the clients of cfg by the SHA-256 of their token (validated by
+// config.Load, so the hash decodes).
+func clients(cfg *config.Config) map[[sha256.Size]byte]*api.Client {
+	out := make(map[[sha256.Size]byte]*api.Client, len(cfg.Clients))
+	for _, c := range cfg.Clients {
+		var key [sha256.Size]byte
+		if _, err := hex.Decode(key[:], []byte(c.Token)); err != nil {
+			continue // never valid: validation refuses such a hash
+		}
+		policies := make(map[string]bool, len(c.Policies))
+		for _, p := range c.Policies {
+			policies[p] = true
+		}
+		out[key] = &api.Client{Name: c.Name, Policies: policies}
+	}
 	return out
 }

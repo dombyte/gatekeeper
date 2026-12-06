@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"net/netip"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 const (
 	EndpointVerify = "verify"
 	EndpointCheck  = "check"
+	EndpointDecide = "decide"
 )
 
 // IPMode says how client addresses appear in logs.
@@ -60,6 +62,16 @@ type State struct {
 	LogDecisions DecisionLog
 	// Recorder records metrics for this state's policies and rules.
 	Recorder Recorder
+	// Clients may ask for decisions on /decide/<policy>, by the SHA-256 of their token.
+	Clients map[[sha256.Size]byte]*Client
+}
+
+// Client is a program that asks for decisions on /decide/<policy>.
+type Client struct {
+	// Name is the client name, logged as client.
+	Name string
+	// Policies are the policies the client may ask for.
+	Policies map[string]bool
 }
 
 // StateSource returns the current state.

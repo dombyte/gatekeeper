@@ -3,8 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -21,6 +25,8 @@ trusted_proxies: [127.0.0.1]
 lists: {admins: [{file: admins.txt}]}
 policies:
   admin: [{name: admins, allow: {list: admins}}]
+clients:
+  web-app: {token: `+strings.Repeat("ab", 32)+`, policies: [admin]}
 `), 0o600))
 	return path
 }
@@ -39,6 +45,19 @@ func TestRun_Version(t *testing.T) {
 	assert.Contains(t, out, "gatekeeper dev")
 }
 
+func TestRun_Token(t *testing.T) {
+	t.Parallel()
+	code, out, _ := execute(t, "token")
+	assert.Equal(t, exitOK, code)
+	m := regexp.MustCompile(`token: (\S+)\nhash:  ([0-9a-f]{64})\n`).FindStringSubmatch(out)
+	require.Len(t, m, 3)
+	assert.GreaterOrEqual(t, len(m[1]), 26, "128 bits in base32")
+	sum := sha256.Sum256([]byte(m[1]))
+	assert.Equal(t, hex.EncodeToString(sum[:]), m[2])
+	_, again, _ := execute(t, "token")
+	assert.NotEqual(t, out, again)
+}
+
 func TestRun_NoCommand(t *testing.T) {
 	t.Parallel()
 	code, out, _ := execute(t)
@@ -52,6 +71,8 @@ func TestRun_Validate(t *testing.T) {
 	assert.Equal(t, exitOK, code)
 	assert.Contains(t, out, "allow admins")
 	assert.Contains(t, out, "admins")
+	assert.Regexp(t, `web-app\s+admin`, out)
+	assert.NotContains(t, out, "abab", "the token hash is not printed")
 
 	code, _, errOut := execute(t, "validate", "-c", filepath.Join(t.TempDir(), "none.yaml"))
 	assert.Equal(t, exitError, code)

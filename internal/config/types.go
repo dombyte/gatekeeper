@@ -36,6 +36,8 @@ type Config struct {
 	Lists []List
 	// Policies are the named rule blocks of all files.
 	Policies []Policy
+	// Clients are the programs that may ask for decisions on /decide/<policy>.
+	Clients []Client
 	// Files are all configuration files read, the main file first.
 	Files []string
 	// SourceDirs are the directories listed in sources.
@@ -150,6 +152,20 @@ type Policy struct {
 	File string
 	// Rules are the policy's rules in order.
 	Rules []Rule
+}
+
+// Client is a program that asks for decisions on /decide/<policy> with a bearer token.
+// Only the token's SHA-256 is configured: a configuration that is read by someone else
+// does not give away the token.
+type Client struct {
+	// Name is the client name, shown in logs.
+	Name string `yaml:"-"`
+	// File is the configuration file that defines the client.
+	File string `yaml:"-"`
+	// Token is the SHA-256 of the client's token, 64 hex digits; never the token itself.
+	Token string `yaml:"token"`
+	// Policies are the policies the client may ask for.
+	Policies StringList `yaml:"policies"`
 }
 
 // Rule is one rule: exactly one of Allow, Deny and Use is set.

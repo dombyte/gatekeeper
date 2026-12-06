@@ -21,6 +21,9 @@ AS organisation), headers and the time of day.
   compact range tables; nothing is bundled or downloaded.
 - **Fail closed:** an untrusted peer, a missing header, a broken list or configuration
   never opens the gate; a failed reload keeps the last good state.
+- **Programs without forward auth** (an application's login, a mail, game or VPN
+  server) ask `POST /decide/<policy>` with a client token; only the token's SHA-256 is
+  in the configuration.
 - **Deny page:** an optional HTML page (Go template) for browsers, per policy if needed,
   showing the client IP, the time and a reference that is also in the decision log.
 - **Prometheus metrics**, structured JSON logs with optional IP truncation, log rotation.
@@ -375,6 +378,41 @@ ports: `sysctls: { net.ipv4.tcp_tw_reuse: 1 }` on its container (as in
 [`test/proxy/compose.yaml`](test/proxy/compose.yaml), measured in
 [docs/benchmarks](docs/benchmarks/README.md)).
 
+## Programs without forward auth
+
+A program that is not behind a reverse proxy can ask for a decision itself. It names the
+client's address in the body and authenticates with its own token:
+
+```bash
+gatekeeper token          # prints a new token and its SHA-256
+```
+
+```yaml
+# a source file, e.g. policies/clients.yaml (see example/policies/clients.yaml)
+clients:
+  shop-backend:
+    token: 3f0c…          # SHA-256 of the token, never the token: a leaked config gives no access
+    policies: [shop]      # the policies this client may ask for (required)
+```
+
+```
+POST /decide/shop                         public listener (server.listen)
+Authorization: Bearer <token>
+{"ip": "203.0.113.7", "headers": {"User-Agent": "…"}}      headers optional
+
+200 {"allowed":true,"ref":"9c1f04d2a7b3e815"}
+403 {"allowed":false,"ref":"9c1f04d2a7b3e815"}
+401 (no body)                             missing or unknown token
+```
+
+The policy decides exactly as on `/verify`, without the `trusted_proxies` check: the
+token identifies the caller. Treat everything but `allow_status` as a deny: a broken
+body, an address that does not parse and a policy the client may not ask for are
+answered with `deny_status`. The answer names no policy or rule; `ref` is in the
+decision log line (with `client`), or the caller's request ID when it sends
+`request.id_header`. Clients can be added, removed or rotated at runtime: a changed
+file is applied by the hot reload.
+
 ## Performance
 
 Every number, chart and the raw data are in [docs/benchmarks](docs/benchmarks/README.md):
@@ -395,6 +433,7 @@ Public listener (`server.listen`, default `:8080`):
 |---|---|
 | `/verify/<policy>` | decision by the named policy (any method): `allow_status` (200) or `deny_status` (403, body `Forbidden`, or the deny page for `Accept: text/html`); `/verify` without a name is 404 |
 | `/denied/<policy>` | the deny page of the policy with `deny_status`, no decision (for nginx's `error_page`) |
+| `POST /decide/<policy>` | decision for a program with a client token ([Programs without forward auth](#programs-without-forward-auth)) |
 | `GET /health` | 200, or 503 while shutting down |
 
 Admin listener (`admin.listen`, default `127.0.0.1:9090`; with `admin.token` every endpoint
@@ -426,6 +465,7 @@ gatekeeper validate                      # check the config, print policies and 
 gatekeeper check --policy admin --ip 192.0.2.1 [--header K=V] [--time RFC3339]
                                          # exit 0 allow, 2 deny
 gatekeeper healthcheck                   # used by the image's HEALTHCHECK
+gatekeeper token                         # new client token for /decide and its SHA-256
 gatekeeper version
 ```
 
@@ -435,6 +475,12 @@ gatekeeper version
   (gatekeeper warns at startup otherwise). Without a token, the admin endpoints refuse
   host names with dots (DNS rebinding from a browser): scrape by IP or container name,
   or set a token. Cross-origin browser POSTs are always refused.
+- Clients of `/decide` are configured by the SHA-256 of their token, never the token.
+  Create tokens with `gatekeeper token` (128 random bits): a hash of a short, chosen
+  token could be guessed back. Anyone with a client token can ask for decisions of
+  any address for its policies, so give each program its own token and only the policies
+  it needs; serve the public listener over TLS (via the proxy) when the program is not
+  on the same host or network.
 - Remote lists must use `https://`; certificates are always verified.
 - Gatekeeper never sees the path: path normalisation and ambiguous forms (encoded
   slashes, dot segments, case on case-insensitive backends) are the proxy's job, together

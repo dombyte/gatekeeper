@@ -54,6 +54,7 @@ func printReport(w io.Writer, r *app.Report) error {
 		p.printf("%s\t%s\n", pol.Name, strings.Join(rules, ", "))
 	}
 	printLists(p, r)
+	printClients(p, r)
 	for _, g := range r.GeoIP {
 		p.printf("\nGeoIP %s:\t%s (%s, %d networks, built %s)\n", g.Kind, g.Path,
 			g.DatabaseType, g.Networks, g.BuildTime.Format("2006-01-02"))
@@ -76,6 +77,17 @@ func printLists(p *printer, r *app.Report) {
 		sources := r.Sources(l.Name)
 		p.printf("%s\t%d\t%d\t%s\n", l.Name, built.Table.Size4(), built.Table.Size6(),
 			strings.Join(sources, ", "))
+	}
+}
+
+// printClients writes the clients of /decide with the policies they may ask for.
+func printClients(p *printer, r *app.Report) {
+	if len(r.Config.Clients) == 0 {
+		return
+	}
+	p.printf("\nCLIENT\tPOLICIES\n")
+	for _, c := range r.Config.Clients {
+		p.printf("%s\t%s\n", c.Name, strings.Join(c.Policies, ", "))
 	}
 }
 
