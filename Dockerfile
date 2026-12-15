@@ -1,4 +1,4 @@
-FROM golang:1.27.4-alpine AS builder
+FROM golang:1.27.5-alpine AS builder
 WORKDIR /app
 RUN apk --no-cache add ca-certificates tzdata \
     && mkdir -p /rootfs/etc/gatekeeper /rootfs/var/lib/gatekeeper \

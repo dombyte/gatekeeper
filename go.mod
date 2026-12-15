@@ -1,6 +1,6 @@
 module github.com/dombyte/gatekeeper
 
-go 1.27.4
+go 1.27.5
 
 tool (
 	github.com/vektra/mockery/v3
