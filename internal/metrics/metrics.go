@@ -186,6 +186,10 @@ func (m *Metrics) Reload(trigger string, ok bool) {
 	m.reloads.WithLabelValues(trigger, result).Inc()
 }
 
+// ConfigRejected keeps gatekeeper_last_reload_successful at 0 after a successful reload
+// of lists or GeoIP files while the configuration on disk is not applied.
+func (m *Metrics) ConfigRejected() { m.lastOK.Set(0) }
+
 // RestartRequired sets gatekeeper_restart_required.
 func (m *Metrics) RestartRequired(required bool) {
 	if required {

@@ -62,7 +62,7 @@ func (r *Registry) startURL(ctx context.Context, key string, spec SourceSpec) (*
 	}
 	_, fetchErr := r.fetch(ctx, st)
 	if src.table == nil {
-		return nil, fmt.Errorf("%w: %w", errNoData, fetchErr)
+		return nil, fmt.Errorf("%w: %w", ErrNoData, fetchErr)
 	}
 	if fetchErr != nil {
 		r.d.Log.Warn().Str("source", st.status.Location).Err(fetchErr).
@@ -141,7 +141,6 @@ func (r *Registry) fetch(ctx context.Context, st *urlState) (bool, error) {
 		return false, err
 	}
 	if changed || st.table == nil {
-		st.src.table.Aggregate()
 		st.table = st.src.table
 	}
 	st.status.Up, st.status.LastError = true, ""
@@ -154,7 +153,6 @@ func (r *Registry) fetch(ctx context.Context, st *urlState) (bool, error) {
 func (st *urlState) useCached() {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	st.src.table.Aggregate()
 	st.table = st.src.table
 	st.status.Entries = st.table.Size()
 }

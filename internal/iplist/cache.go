@@ -29,6 +29,19 @@ type cacheMeta struct {
 	URL          string `json:"url"`
 	ETag         string `json:"etag,omitempty"`
 	LastModified string `json:"last_modified,omitempty"`
+	// Keyed marks copies written under a name that includes the headers; older copies
+	// are named by the URL alone.
+	Keyed bool `json:"keyed,omitempty"`
+}
+
+// headerHash identifies a set of request headers ("" for none; fmt prints map keys
+// sorted). Only the hash is stored: headers hold credentials.
+func headerHash(headers map[string]string) string {
+	if len(headers) == 0 {
+		return ""
+	}
+	sum := sha256.Sum256(fmt.Appendf(nil, "%q", headers))
+	return hex.EncodeToString(sum[:])
 }
 
 // cache keeps the last good copy of every URL source in dir/lists. With readOnly it
@@ -38,17 +51,36 @@ type cache struct {
 	readOnly bool
 }
 
-// paths returns the data and metadata file of url.
-func (c *cache) paths(url string) (data, meta string) {
-	sum := sha256.Sum256([]byte(url))
+// paths returns the data and metadata file of url fetched with headers (their hash).
+// Sources that send other headers may get other content, so each has its own copy.
+func (c *cache) paths(url, headers string) (data, meta string) {
+	key := url
+	if headers != "" {
+		key += "\n" + headers
+	}
+	sum := sha256.Sum256([]byte(key))
 	base := filepath.Join(c.dir, "lists", hex.EncodeToString(sum[:]))
 	return base + ".txt", base + ".json"
 }
 
-// load parses the cached copy of url. A copy without entries is refused like a response
-// without entries: an emptied or truncated file must never become an empty list.
-func (c *cache) load(url string, maxSize int64) (*bart.Lite, cacheMeta, error) {
-	dataPath, metaPath := c.paths(url)
+// load parses the cached copy of url and headers, else one from before the headers were
+// part of the name. A copy without entries is refused like a response without entries:
+// an emptied or truncated file must never become an empty list.
+func (c *cache) load(url, headers string, maxSize int64) (*bart.Lite, cacheMeta, error) {
+	table, meta, err := c.read(url, headers, maxSize)
+	if headers == "" || !errors.Is(err, errNoCache) {
+		return table, meta, err
+	}
+	table, meta, err = c.read(url, "", maxSize)
+	if err == nil && meta.Keyed { // the copy of the source without headers
+		return nil, cacheMeta{}, errNoCache
+	}
+	return table, meta, err
+}
+
+// read parses one cached copy.
+func (c *cache) read(url, headers string, maxSize int64) (*bart.Lite, cacheMeta, error) {
+	dataPath, metaPath := c.paths(url, headers)
 	// #nosec G304 -- the path is a hash below the cache dir
 	data, err := os.ReadFile(dataPath)
 	if errors.Is(err, os.ErrNotExist) {
@@ -61,13 +93,28 @@ func (c *cache) load(url string, maxSize int64) (*bart.Lite, cacheMeta, error) {
 	if err != nil {
 		return nil, cacheMeta{}, err
 	}
-	var meta cacheMeta
-	if raw, err := os.ReadFile(metaPath); err == nil { // #nosec G304 -- see above
-		if json.Unmarshal(raw, &meta) != nil || meta.URL != url {
-			meta = cacheMeta{} // unusable validators only cost a full download
-		}
+	return table, loadMeta(metaPath, url), nil
+}
+
+// dropOld removes the copy of url named without headers from before they were part of
+// the name, so it is not used after they change.
+func (c *cache) dropOld(url string) error {
+	dataPath, metaPath := c.paths(url, "")
+	if old := loadMeta(metaPath, url); old.URL != url || old.Keyed {
+		return nil
 	}
-	return table, meta, nil
+	return errors.Join(os.Remove(dataPath), os.Remove(metaPath))
+}
+
+// loadMeta reads the metadata of the copy of url; unusable or missing metadata is empty,
+// which only costs a full download.
+func loadMeta(path, url string) cacheMeta {
+	var meta cacheMeta
+	raw, err := os.ReadFile(path) // #nosec G304 -- a hash below the cache dir
+	if err != nil || json.Unmarshal(raw, &meta) != nil || meta.URL != url {
+		return cacheMeta{}
+	}
+	return meta
 }
 
 // parseCached parses a cached copy; one without entries is refused.
@@ -79,19 +126,20 @@ func parseCached(data []byte, maxSize int64) (*bart.Lite, error) {
 	if table.Size() == 0 {
 		return nil, fmt.Errorf("parse cache: %w", ErrEmptyList)
 	}
+	table.Aggregate()
 	return table, nil
 }
 
 // store writes the copy of url and its validators atomically.
-func (c *cache) store(url string, data []byte, meta cacheMeta) error {
+func (c *cache) store(url, headers string, data []byte, meta cacheMeta) error {
 	if c.readOnly {
 		return nil
 	}
-	dataPath, metaPath := c.paths(url)
+	dataPath, metaPath := c.paths(url, headers)
 	if err := os.MkdirAll(filepath.Dir(dataPath), cacheDirMode); err != nil {
 		return err
 	}
-	meta.URL = url
+	meta.URL, meta.Keyed = url, true
 	raw, err := json.Marshal(meta)
 	if err != nil {
 		return err
@@ -99,7 +147,10 @@ func (c *cache) store(url string, data []byte, meta cacheMeta) error {
 	if err := writeAtomic(dataPath, data); err != nil {
 		return err
 	}
-	return writeAtomic(metaPath, raw)
+	if err := writeAtomic(metaPath, raw); err != nil || headers == "" {
+		return err
+	}
+	return c.dropOld(url)
 }
 
 // writeAtomic writes data to a temporary file next to path, syncs it and renames it.

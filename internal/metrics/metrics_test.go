@@ -193,3 +193,17 @@ func BenchmarkDecision(b *testing.B) {
 		r.Decision("verify", d, ip, time.Microsecond)
 	}
 }
+
+// Two sources that look alike after redaction (URLs differing in the query) must not
+// break the whole /metrics page.
+func TestState_SameSourceLocation(t *testing.T) {
+	t.Parallel()
+	m, _ := newMetrics(t)
+	m.SetState(State{Lists: []ListState{{Name: "l", Sources: []SourceState{
+		{Location: "https://h/p", Up: true, Errors: 1},
+		{Location: "https://h/p", Up: false, Errors: 2},
+	}}}})
+	out := scrape(t, m)
+	assert.Contains(t, out, `gatekeeper_list_source_up{list="l",source="https://h/p"} 0`)
+	assert.Contains(t, out, `gatekeeper_list_source_errors_total{list="l",source="https://h/p"} 3`)
+}

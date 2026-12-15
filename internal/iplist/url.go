@@ -8,7 +8,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/gaissmai/bart"
 
@@ -71,15 +73,19 @@ func (u *URLSource) loadCache() error {
 	if u.cache == nil {
 		return errNoCache
 	}
-	table, meta, err := u.cache.load(u.s.URL, u.s.MaxSize)
+	table, meta, err := u.cache.load(u.s.URL, headerHash(u.s.Headers), u.s.MaxSize)
 	if err != nil {
 		return err
 	}
-	u.table, u.etag, u.lastMod = table, meta.ETag, meta.LastModified
+	u.table = table
+	if meta.Keyed { // an old copy is fetched in full once, to be stored under its new name
+		u.etag, u.lastMod = meta.ETag, meta.LastModified
+	}
 	return nil
 }
 
-// fetch requests the list. changed is false for 304 Not Modified. On success the new
+// fetch requests the list. changed is false for 304 Not Modified and for a body with the
+// same entries (a server without validators). On success the new
 // table is kept and written to the cache; on error the previous table stays.
 func (u *URLSource) fetch(ctx context.Context) (changed bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, u.s.Timeout)
@@ -99,7 +105,7 @@ func (u *URLSource) fetch(ctx context.Context) (changed bool, err error) {
 	case resp.StatusCode != http.StatusOK:
 		return false, fmt.Errorf("%w: %s", ErrStatus, resp.Status)
 	}
-	return true, u.accept(resp)
+	return u.accept(resp)
 }
 
 // request builds the GET request with the source's headers and validators.
@@ -123,26 +129,35 @@ func (u *URLSource) request(ctx context.Context) (*http.Request, error) {
 	return req, nil
 }
 
-// accept reads and parses a 200 response, keeps it and writes the cache.
-func (u *URLSource) accept(resp *http.Response) error {
+// accept reads and parses a 200 response, keeps it and writes the cache. changed
+// reports entries that differ from the ones kept before.
+func (u *URLSource) accept(resp *http.Response) (changed bool, err error) {
 	body, err := readLimited(resp.Body, u.s.MaxSize)
 	if err != nil {
-		return err
+		return false, err
 	}
 	table, err := Parse(bytes.NewReader(body), u.s.MaxSize)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if table.Size() == 0 {
-		return ErrEmptyList
+		return false, ErrEmptyList
 	}
-	u.table = table
+	table.Aggregate()
+	if changed = u.table == nil || !u.table.Equal(table); changed {
+		u.table = table
+	}
 	u.etag, u.lastMod = resp.Header.Get("ETag"), resp.Header.Get("Last-Modified")
+	return changed, u.store(body)
+}
+
+// store writes body and the validators to the cache, when there is one.
+func (u *URLSource) store(body []byte) error {
 	if u.cache == nil {
 		return nil
 	}
 	meta := cacheMeta{ETag: u.etag, LastModified: u.lastMod}
-	if err := u.cache.store(u.s.URL, body, meta); err != nil {
+	if err := u.cache.store(u.s.URL, headerHash(u.s.Headers), body, meta); err != nil {
 		return fmt.Errorf("%w: %w", errCacheWrite, err)
 	}
 	return nil
@@ -160,14 +175,33 @@ func readLimited(r io.Reader, maxSize int64) ([]byte, error) {
 	return body, nil
 }
 
-// Redact returns u without user info, query and fragment, for logs and metric labels.
+// Redact returns u without user info, query and fragment, and with path segments that
+// look like a key replaced, for logs and metric labels.
 func Redact(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return "invalid URL"
 	}
 	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
+	segments := strings.Split(u.Path, "/")
+	for i, s := range segments {
+		if looksSecret(s) {
+			segments[i] = "REDACTED"
+		}
+	}
+	u.Path, u.RawPath = strings.Join(segments, "/"), ""
 	return u.String()
+}
+
+// minSecretLen is the shortest path segment taken for a key.
+const minSecretLen = 20
+
+// looksSecret reports a long path segment of letters and digits that is no file name.
+// shortcut: a guess; keys that are short, all letters or hold a '.' stay visible, so put
+// credentials into headers.
+func looksSecret(s string) bool {
+	return len(s) >= minSecretLen && !strings.Contains(s, ".") &&
+		strings.ContainsAny(s, "0123456789") && strings.IndexFunc(s, unicode.IsLetter) >= 0
 }
 
 // redactErr removes the URL (which may hold credentials) from a *url.Error.

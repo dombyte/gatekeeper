@@ -378,8 +378,9 @@ func sameFile(a, b os.FileInfo) bool {
 	return a != nil && os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }
 
-// errNoData is returned for a URL source that could not be fetched and has no cache.
-var errNoData = errors.New("no data: fetch failed and no cached copy")
+// ErrNoData is returned for a URL source that could not be fetched and has no usable
+// cache: unlike the other errors of Build, it may pass by itself.
+var ErrNoData = errors.New("no data: fetch failed and no cached copy")
 
 // errNowEmpty is recorded when a file source that had entries now parses to none; the
 // last good table is kept (see fileSource).
