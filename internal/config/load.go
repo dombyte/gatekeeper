@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -8,6 +9,10 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"go.yaml.in/yaml/v4"
+
+	"github.com/dombyte/gatekeeper/internal/util"
 )
 
 var (
@@ -86,7 +91,9 @@ type SourceFile struct {
 // Load reads the main file at path and its sources and returns the validated
 // configuration. ${VAR} references in values are expanded with getenv; relative paths
 // are resolved against the directory of the file they are in. All problems are returned
-// together (errors.Join), each wrapping ErrInvalid.
+// together (errors.Join), each wrapping ErrInvalid. With problems beyond the main file's
+// decoding, the Config is returned too: not to be applied, it only names the files the
+// configuration refers to, so that they can be watched.
 func Load(path string, getenv func(string) string) (*Config, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -108,9 +115,59 @@ func Load(path string, getenv func(string) string) (*Config, error) {
 	b.errs = append(b.errs, readPages(abs, &cfg.Response.DenyPage)...)
 	b.errs = append(b.errs, validate(cfg)...)
 	if len(b.errs) > 0 {
-		return nil, fmt.Errorf("config: %w", errors.Join(b.errs...))
+		return cfg, fmt.Errorf("config: %w", errors.Join(b.errs...))
 	}
 	return cfg, nil
+}
+
+// AdminListen returns admin.listen of the main file at path for the healthcheck. A
+// configuration that does not load must not make the running instance, which kept the
+// last good one, unhealthy: only that value of the first document is read, without the
+// checks of Load, and from the admin block alone when the file is no YAML. An unusable
+// admin block gives the default address.
+func AdminListen(path string, getenv func(string) string) string {
+	data, err := os.ReadFile(path) // #nosec G304 -- chosen by the operator
+	var doc yaml.Node
+	if err == nil && yaml.Unmarshal(data, &doc) != nil {
+		err = yaml.Unmarshal(adminBlock(data), &doc)
+	}
+	var admin Admin
+	if err == nil && len(doc.Content) > 0 {
+		decodeAdmin(doc.Content[0], &admin, getenv)
+	}
+	if admin.Listen == "" {
+		return defaultAdminListen
+	}
+	return admin.Listen
+}
+
+// decodeAdmin decodes the admin key of the mapping root alone: a duplicate or broken key
+// elsewhere would fail the decoding of the whole. Its problems are Load's to report.
+func decodeAdmin(root *yaml.Node, admin *Admin, getenv func(string) string) {
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		if root.Content[i].Value != "admin" {
+			continue
+		}
+		_ = expandNode(root.Content[i+1], getenv, "") // unset variables give ""
+		_ = root.Content[i+1].Decode(admin)           //nolint:errcheck // see above
+	}
+}
+
+// adminBlock returns the top-level admin key of data with the lines indented below it.
+func adminBlock(data []byte) []byte {
+	var block []byte
+	for line := range bytes.Lines(bytes.TrimPrefix(data, []byte("\ufeff"))) {
+		switch {
+		case bytes.HasPrefix(line, []byte("admin:")):
+			block = append(block, line...)
+		case block == nil:
+		case bytes.ContainsAny(line[:1], " \t#\r\n"):
+			block = append(block, line...)
+		default:
+			return block
+		}
+	}
+	return block
 }
 
 // readMain decodes the main file into the defaults and resolves its relative paths.
@@ -185,6 +242,7 @@ func (b *builder) loadSources(mainPath string, sources []Source, getenv func(str
 				File: mainPath,
 				Path: indexPath("sources", i) + ".path", Problem: err.Error(),
 			})
+			b.cfg.SourceDirs = append(b.cfg.SourceDirs, s.Path) // watched until it appears
 			continue
 		}
 		if isDir {
@@ -238,7 +296,7 @@ func yamlFilesIn(dir string) ([]string, error) {
 	}
 	var files []string
 	for _, e := range entries {
-		if !isSourceFileName(e.Name()) {
+		if !util.IsYAMLName(e.Name()) {
 			continue
 		}
 		full := filepath.Join(dir, e.Name())
@@ -247,12 +305,6 @@ func yamlFilesIn(dir string) ([]string, error) {
 		}
 	}
 	return files, nil // ReadDir sorts by name
-}
-
-// isSourceFileName reports whether name is a visible YAML file name.
-func isSourceFileName(name string) bool {
-	ext := strings.ToLower(filepath.Ext(name))
-	return !strings.HasPrefix(name, ".") && (ext == ".yaml" || ext == ".yml")
 }
 
 // sameFile reports whether a and b are the same file, however they are spelled.

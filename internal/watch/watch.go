@@ -75,8 +75,8 @@ type Watcher struct {
 	added  map[string]bool // directories registered with fsnotify
 }
 
-// allKinds is reported when events were lost: everything is loaded again.
-const allKinds = KindConfig | KindList | KindGeoIP
+// AllKinds loads everything again: reported when events were lost.
+const AllKinds = KindConfig | KindList | KindGeoIP
 
 // New returns a watcher that reports a burst of changes debounce after its last event.
 func New(d Deps, debounce time.Duration) (*Watcher, error) {
@@ -94,6 +94,14 @@ func New(d Deps, debounce time.Duration) (*Watcher, error) {
 		d: d, debounce: debounce, fs: fs, files: map[string]Kind{},
 		dirs: map[string]Kind{}, needed: map[string]bool{}, added: map[string]bool{},
 	}, nil
+}
+
+// Close releases the watcher; Run does it too when it ends.
+func (w *Watcher) Close() error {
+	if err := w.fs.Close(); err != nil {
+		return fmt.Errorf("watch: %w", err)
+	}
+	return nil
 }
 
 // Set replaces the watched paths. Directories that cannot be watched are logged and
@@ -228,7 +236,7 @@ func (w *Watcher) event(b *burst, ev fsnotify.Event) {
 func (w *Watcher) failed(b *burst, err error) {
 	w.d.Log.Warn().Err(err).Msg("file watcher error")
 	if errors.Is(err, fsnotify.ErrEventOverflow) {
-		w.mark(b, allKinds)
+		w.mark(b, AllKinds)
 	}
 }
 
@@ -291,7 +299,7 @@ func (w *Watcher) replaced(dir string, op fsnotify.Op) Kind {
 // inDir returns the kinds an event for base in dir concerns; w.mu is held.
 func (w *Watcher) inDir(dir, base string) Kind {
 	k := Kind(0)
-	if dk, ok := w.dirs[dir]; ok && isYAML(base) {
+	if dk, ok := w.dirs[dir]; ok && util.IsYAMLName(base) {
 		k |= dk
 	}
 	if strings.HasPrefix(base, "..") {
@@ -309,10 +317,4 @@ func (w *Watcher) kindsIn(dir string) Kind {
 		}
 	}
 	return k
-}
-
-// isYAML reports a visible *.yaml or *.yml file name.
-func isYAML(name string) bool {
-	ext := strings.ToLower(filepath.Ext(name))
-	return !strings.HasPrefix(name, ".") && (ext == ".yaml" || ext == ".yml")
 }

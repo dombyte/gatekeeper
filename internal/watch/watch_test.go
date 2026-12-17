@@ -203,7 +203,7 @@ func TestWatcher_OverflowReloadsEverything(t *testing.T) {
 	w.failed(&b, errors.New("other"))
 	assert.Zero(t, b.pending)
 	w.failed(&b, fsnotify.ErrEventOverflow)
-	assert.Equal(t, allKinds, b.pending)
+	assert.Equal(t, AllKinds, b.pending)
 }
 
 func TestKind(t *testing.T) {
@@ -213,8 +213,6 @@ func TestKind(t *testing.T) {
 	assert.Equal(t, "geoip", KindGeoIP.String())
 	assert.Equal(t, "none", Kind(0).String())
 	assert.Zero(t, (&Watcher{}).relevant(fsnotify.Event{Name: "/x", Op: fsnotify.Chmod}))
-	assert.True(t, isYAML("a.YML"))
-	assert.False(t, isYAML(".a.yaml"))
 }
 
 func TestNew_MissingDependency(t *testing.T) {
