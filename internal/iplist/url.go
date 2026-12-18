@@ -143,7 +143,7 @@ func (u *URLSource) accept(resp *http.Response) (changed bool, err error) {
 	if table.Size() == 0 {
 		return false, ErrEmptyList
 	}
-	table.Aggregate()
+	table = table.AggregatePersist()
 	if changed = u.table == nil || !u.table.Equal(table); changed {
 		u.table = table
 	}

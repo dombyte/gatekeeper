@@ -525,7 +525,7 @@ gatekeeper is a **long-running** process.
   a CIDR with host bits set (a typo, or a line cut while the file is written:
   `203.0.113.0/2`). A file may be empty; a URL response without entries
   fails.
-- Tables are built with `Insert`, then `Aggregate` merges overlapping and adjacent
+- Tables are built with `Insert`, then `AggregatePersist` merges overlapping and adjacent
   prefixes (same coverage, less memory: the example blocklist of 32 719 entries becomes
   22 494 prefixes); `list_entries` counts the aggregated prefixes.
 - URL fetch: HTTPS certificates are always verified; at most 3 redirects, never from HTTPS

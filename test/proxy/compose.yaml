@@ -34,13 +34,13 @@ services:
 
   backend:
     <<: *server
-    image: nginx:1.31.8-alpine
+    image: nginx:1.31.11-alpine
     volumes:
       - ./backend/nginx.conf:/etc/nginx/nginx.conf:ro
 
   nginx:
     <<: *server
-    image: nginx:1.31.8-alpine
+    image: nginx:1.31.11-alpine
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./nginx/gatekeeper.conf:/etc/nginx/gatekeeper.conf:ro
@@ -50,7 +50,7 @@ services:
 
   traefik:
     <<: *server
-    image: traefik:v3.7.18
+    image: traefik:v3.8.3
     command: ["--configFile=/etc/traefik/traefik.yaml"]
     volumes:
       - ./traefik:/etc/traefik:ro
@@ -70,7 +70,7 @@ services:
   # The load generator (go build ./test/bench, static) on the same network, pinned to
   # other CPUs than the servers. Only started by run.sh --bench.
   bench:
-    image: nginx:1.31.8-alpine
+    image: nginx:1.31.11-alpine
     profiles: [bench]
     cpuset: "${LOAD_CPUS:-4-7}"
     user: "${BENCH_UID:-1000}:${BENCH_GID:-1000}"

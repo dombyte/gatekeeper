@@ -126,7 +126,7 @@ func parseCached(data []byte, maxSize int64) (*bart.Lite, error) {
 	if table.Size() == 0 {
 		return nil, fmt.Errorf("parse cache: %w", ErrEmptyList)
 	}
-	table.Aggregate()
+	table = table.AggregatePersist()
 	return table, nil
 }
 

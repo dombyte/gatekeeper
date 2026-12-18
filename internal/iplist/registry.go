@@ -229,7 +229,7 @@ func (r *Registry) merge(name string, tables []*bart.Lite) *bart.Lite {
 	for _, t := range tables {
 		out.Union(t)
 	}
-	out.Aggregate()
+	out = out.AggregatePersist()
 	r.merged[name] = mergedList{inputs: tables, table: out}
 	return out
 }
@@ -369,7 +369,7 @@ func loadFile(path string, info os.FileInfo, maxSize int64) (*bart.Lite, error) 
 	if err != nil {
 		return nil, err
 	}
-	table.Aggregate()
+	table = table.AggregatePersist()
 	return table, nil
 }
 
