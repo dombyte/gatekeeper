@@ -148,6 +148,22 @@ func watchPaths(cfg *config.Config) []watch.Path {
 	return out
 }
 
+// addedPaths returns the paths next watches and running does not, as configuration.
+func addedPaths(running, next *config.Config) []watch.Path {
+	watched := map[string]bool{}
+	for _, p := range watchPaths(running) {
+		watched[p.Name] = true
+	}
+	var out []watch.Path
+	for _, p := range watchPaths(next) {
+		if !watched[p.Name] {
+			p.Kind = watch.KindConfig
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // requestIDHeader returns the request ID header name in canonical form ("" for none).
 func requestIDHeader(cfg *config.Config) string {
 	if cfg.Request.IDHeader == "" {

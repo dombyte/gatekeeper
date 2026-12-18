@@ -20,6 +20,7 @@ import (
 
 	"github.com/dombyte/gatekeeper/internal/api"
 	"github.com/dombyte/gatekeeper/internal/geoip/geoiptest"
+	"github.com/dombyte/gatekeeper/internal/watch"
 )
 
 // freePort returns a TCP address on loopback that was free a moment ago.
@@ -73,7 +74,7 @@ func options(path string, log io.Writer) Options {
 
 func newApp(t *testing.T, path string) *App {
 	t.Helper()
-	a, err := New(options(path, io.Discard))
+	a, err := New(context.Background(), options(path, io.Discard))
 	require.NoError(t, err)
 	t.Cleanup(a.close)
 	return a
@@ -141,14 +142,14 @@ func TestApp_ReloadKeepsStateOnError(t *testing.T) {
 
 	policies := filepath.Join(filepath.Dir(path), "policies", "policies.yaml")
 	require.NoError(t, os.WriteFile(policies, []byte("policies: {x: [{allow: {list: nope}}]}\n"), 0o600))
-	require.Error(t, a.reload(ctx, "config", true))
+	require.Error(t, a.reload(ctx, "config", watch.KindConfig))
 	assert.Same(t, before, a.Current(), "a failed reload keeps the state")
 	assert.False(t, a.DebugState().(*debugState).LastReload.OK)
 
 	admins := filepath.Join(filepath.Dir(path), "admins.txt")
 	require.NoError(t, os.WriteFile(admins, []byte("not an ip\n"), 0o600))
 	require.NoError(t, os.Chtimes(admins, time.Now(), time.Now().Add(time.Hour)))
-	require.Error(t, a.reload(ctx, "list", false), "a broken list fails the reload")
+	require.Error(t, a.reload(ctx, "list", watch.KindList), "a broken list fails the reload")
 	assert.Equal(t, http.StatusOK, verify(a, "192.0.2.10", "admin"))
 
 	require.NoError(t, os.WriteFile(admins, []byte("192.0.2.11\n"), 0o600))
@@ -156,7 +157,7 @@ func TestApp_ReloadKeepsStateOnError(t *testing.T) {
 	require.NoError(t, os.WriteFile(policies, []byte(`lists: {admins: [{file: ../admins.txt}]}
 policies: {admin: [{allow: {list: admins}}]}
 `), 0o600))
-	require.NoError(t, a.reload(ctx, "config", true))
+	require.NoError(t, a.reload(ctx, "config", watch.KindConfig))
 	assert.Equal(t, http.StatusForbidden, verify(a, "192.0.2.10", "admin"))
 	assert.Equal(t, http.StatusOK, verify(a, "192.0.2.11", "admin"))
 	assert.Equal(t, http.StatusForbidden, verify(a, "192.0.2.11", "open"), "policy removed")
@@ -167,7 +168,7 @@ func TestApp_RunReloadAndShutdown(t *testing.T) {
 	public, admin := freePort(t), freePort(t)
 	path := setup(t, public, admin)
 	var log bytes.Buffer
-	a, err := New(options(path, &log))
+	a, err := New(context.Background(), options(path, &log))
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -198,7 +199,7 @@ func TestApp_ListenError(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = ln.Close() })
-	a, err := New(options(setup(t, ln.Addr().String(), "127.0.0.1:0"), io.Discard))
+	a, err := New(context.Background(), options(setup(t, ln.Addr().String(), "127.0.0.1:0"), io.Discard))
 	require.NoError(t, err)
 	err = a.Run(context.Background())
 	require.ErrorContains(t, err, "listen")
@@ -208,9 +209,9 @@ func TestNew_Errors(t *testing.T) {
 	t.Parallel()
 	path := setup(t, "127.0.0.1:0", "127.0.0.1:0")
 	require.NoError(t, os.Remove(filepath.Join(filepath.Dir(path), "admins.txt")))
-	_, err := New(options(path, io.Discard))
+	_, err := New(context.Background(), options(path, io.Discard))
 	require.ErrorIs(t, err, os.ErrNotExist)
-	_, err = New(options(filepath.Join(t.TempDir(), "none.yaml"), io.Discard))
+	_, err = New(context.Background(), options(filepath.Join(t.TempDir(), "none.yaml"), io.Discard))
 	require.Error(t, err)
 }
 

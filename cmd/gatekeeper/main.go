@@ -1,5 +1,5 @@
 // Command gatekeeper is a forward-auth decision service: reverse proxies ask it whether a
-// request may pass, and it answers from IP lists, GeoIP, host, path, method and headers.
+// request may pass, and it answers from IP lists, GeoIP, headers and the time.
 package main
 
 import (
@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/rs/zerolog"
 	"github.com/spf13/cobra"
 
 	"github.com/dombyte/gatekeeper/internal/app"
@@ -136,9 +137,9 @@ func (c *cli) serve(ctx context.Context) error {
 	}
 	boot.Info().Str("version", Version).Str("commit", Commit).Str("build_date", BuildDate).
 		Str("go_version", GoVersion).Str("config", c.config).Msg("starting gatekeeper")
-	a, err := app.New(c.options())
+	a, err := app.New(ctx, c.options())
 	if err != nil {
-		return err
+		return startupError(ctx, boot, err)
 	}
 	done := make(chan error, 1)
 	go func() { done <- a.Run(ctx) }()
@@ -153,6 +154,15 @@ func (c *cli) serve(ctx context.Context) error {
 	case <-time.After(app.ShutdownTimeout):
 		return errShutdownDeadline
 	}
+}
+
+// startupError returns err, or nil when a signal ended the startup: a requested stop.
+func startupError(ctx context.Context, log zerolog.Logger, err error) error {
+	if ctx.Err() == nil {
+		return err
+	}
+	log.Info().Err(err).Msg("stopped during startup")
+	return nil
 }
 
 // versionCommand prints the build information.

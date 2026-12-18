@@ -26,41 +26,41 @@ type loaded[T any] struct {
 	db   T
 }
 
-// Load returns the databases of p. changed reports whether any of them differs from the
-// previous call. On error nothing is kept, so the previous databases stay current.
-func (l *Loader) Load(p Paths) (data *Data, changed bool, err error) {
-	country, c1, err := get(&l.country, p.Country, LoadCountry)
+// Load returns the databases of p. On error nothing is kept, so the previous databases
+// stay current.
+func (l *Loader) Load(p Paths) (*Data, error) {
+	country, err := get(&l.country, p.Country, LoadCountry)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	city, c2, err := get(&l.city, p.City, LoadCity)
+	city, err := get(&l.city, p.City, LoadCity)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	asn, c3, err := get(&l.asn, p.ASN, LoadASN)
+	asn, err := get(&l.asn, p.ASN, LoadASN)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	l.country, l.city, l.asn = country, city, asn
-	return NewData(country.db, city.db, asn.db), c1 || c2 || c3, nil
+	return NewData(country.db, city.db, asn.db), nil
 }
 
 // get returns the database at path, built again only when path or the file changed.
 func get[T any](prev *loaded[T], path string, load func(string) (T, error),
-) (loaded[T], bool, error) {
+) (loaded[T], error) {
 	if path == "" {
-		return loaded[T]{}, prev.path != "", nil
+		return loaded[T]{}, nil
 	}
 	if prev.path == path && prev.id.same(path) {
-		return *prev, false, nil
+		return *prev, nil
 	}
 	info, err := os.Stat(path)
 	if err != nil {
-		return loaded[T]{}, false, err
+		return loaded[T]{}, err
 	}
 	db, err := load(path)
 	if err != nil {
-		return loaded[T]{}, false, err
+		return loaded[T]{}, err
 	}
-	return loaded[T]{path: path, id: fileID{info: info}, db: db}, true, nil
+	return loaded[T]{path: path, id: fileID{info: info}, db: db}, nil
 }

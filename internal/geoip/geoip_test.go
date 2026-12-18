@@ -216,12 +216,10 @@ func TestLoader(t *testing.T) {
 		{CIDR: "192.0.2.0/24", Country: "DE"},
 	})
 	var l Loader
-	d1, changed, err := l.Load(Paths{Country: path})
+	d1, err := l.Load(Paths{Country: path})
 	require.NoError(t, err)
-	assert.True(t, changed)
-	d2, changed, err := l.Load(Paths{Country: path})
+	d2, err := l.Load(Paths{Country: path})
 	require.NoError(t, err)
-	assert.False(t, changed)
 	assert.Same(t, d1.country, d2.country, "an unchanged file is not loaded again")
 
 	// A replaced file is loaded again.
@@ -232,14 +230,13 @@ func TestLoader(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(path, data, 0o600))
 	require.NoError(t, os.Chtimes(path, time.Now(), time.Now().Add(time.Hour)))
-	d3, changed, err := l.Load(Paths{Country: path})
+	d3, err := l.Load(Paths{Country: path})
 	require.NoError(t, err)
-	assert.True(t, changed)
 	assert.Equal(t, "AT", country(t, d3, "192.0.2.1"))
 
 	// A broken file fails and keeps the previous database.
 	require.NoError(t, os.WriteFile(path, []byte("broken"), 0o600))
-	_, _, err = l.Load(Paths{Country: path})
+	_, err = l.Load(Paths{Country: path})
 	require.Error(t, err)
 	assert.Same(t, d3.country, l.country.db)
 
@@ -251,23 +248,21 @@ func TestLoader(t *testing.T) {
 	for _, p := range []Paths{
 		{Country: "/nonexistent.mmdb"}, {City: asn}, {City: city, ASN: city},
 	} {
-		_, _, err = l.Load(p)
+		_, err = l.Load(p)
 		require.Error(t, err, p)
 		assert.Same(t, d3.country, l.country.db)
 	}
-	all, changed, err := l.Load(Paths{Country: next, City: city, ASN: asn})
+	all, err := l.Load(Paths{Country: next, City: city, ASN: asn})
 	require.NoError(t, err)
-	assert.True(t, changed)
 	var kinds []string
 	for _, info := range all.Infos() {
 		kinds = append(kinds, info.Kind)
 	}
 	assert.Equal(t, []string{KindCountry, KindCity, KindASN}, kinds)
 
-	// Removing the database is a change.
-	d4, changed, err := l.Load(Paths{})
+	// A removed database is gone.
+	d4, err := l.Load(Paths{})
 	require.NoError(t, err)
-	assert.True(t, changed)
 	assert.False(t, d4.HasCountry())
 	assert.Empty(t, d4.Infos())
 }

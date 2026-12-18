@@ -420,6 +420,27 @@ func TestAdmin_Check(t *testing.T) {
 	assert.Equal(t, http.StatusMethodNotAllowed, adminDo(a, http.MethodGet, "/check", "", "").Code)
 }
 
+// deadlines records the write deadline a handler sets.
+type deadlines struct {
+	*httptest.ResponseRecorder
+	write []time.Time
+}
+
+func (d *deadlines) SetWriteDeadline(t time.Time) error {
+	d.write = append(d.write, t)
+	return nil
+}
+
+// server.write_timeout must not cut off the result of a long reload.
+func TestAdmin_ReloadLiftsWriteDeadline(t *testing.T) {
+	t.Parallel()
+	a := newAdminHandler(t, "", nil)
+	w := &deadlines{ResponseRecorder: httptest.NewRecorder()}
+	a.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "http://localhost/reload", http.NoBody))
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, []time.Time{{}}, w.write)
+}
+
 func TestAdmin_StateAndReload(t *testing.T) {
 	t.Parallel()
 	a := newAdminHandler(t, "", nil)

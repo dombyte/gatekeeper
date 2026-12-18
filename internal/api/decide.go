@@ -45,7 +45,9 @@ func (p *Public) decide(w http.ResponseWriter, r *http.Request, name string) {
 	ref.generate()
 	p.writeDecision(w, st, d.Allowed, &ref)
 	st.Recorder.Decision(EndpointDecide, d, req.IP, p.d.Clock.Now().Sub(start))
-	logDecision(p.d.Log.With().Str("client", c.Name).Logger(), st, d, &req, &ref)
+	if st.logs(d) { // the client's logger allocates
+		logDecision(p.d.Log.With().Str("client", c.Name).Logger(), st, d, &req, &ref)
+	}
 }
 
 // decideFor reads the request from the body and decides it by the named policy, when

@@ -171,7 +171,7 @@ The proxy calls `/verify/<policy>` and sends the client address in `X-Forwarded-
 (configurable as `request.client_ip_header`); the other headers of the original request
 are copied along for `header` matchers. Put the proxy's address into `trusted_proxies`.
 
-**Every location or router names its route, and a catch-all denies the rest.** A
+**Every location or router names its policy, and a catch-all denies the rest.** A
 location or router without forward auth is not protected at all, so make the fail-closed
 default part of the proxy configuration: nginx inherits a server-level `auth_request`,
 Traefik and Caddy get a lowest-priority catch-all.
@@ -505,6 +505,14 @@ gatekeeper version
   (`10.1.2.3/8`): a typo or a truncated line must not widen a list. A cached copy of a
   remote list without entries is not used.
 - A redirect of a remote list to another host gets none of the source's `headers`.
+- A rejected configuration edit keeps the running one, and
+  `gatekeeper_last_reload_successful` stays 0 until a configuration is applied. A list
+  file, template or source folder that arrives after the configuration naming it is
+  picked up, and a new URL list that could not be fetched is tried again.
+- A cached list copy is only used with the `headers` it was fetched with: change a key
+  while its server is up.
+- Put credentials of list feeds into `headers`: user info, query and key-like path
+  segments are hidden in logs and metrics, but that last one is a guess.
 - Deny responses contain no policy or rule names, the deny page included; use `/check`
   or the logs (the `ref` of the page) to debug.
 - `log.ip: truncate` stores only the /24 (IPv4) or /48 (IPv6) network of a client.

@@ -64,10 +64,10 @@ func (a *App) DebugState() any {
 	return debugState{}
 }
 
-// storeDebug records the newly applied state.
+// storeDebug records the newly applied state and returns it.
 func (a *App) storeDebug(cfg *config.Config, snap *policy.Snapshot,
 	lists map[string]*iplist.List, geo []geoInfo, restart []string,
-) {
+) *debugState {
 	d := &debugState{
 		Files: slices.Concat(cfg.Files, cfg.TemplateFiles()), Applied: a.clock.Now(),
 		GeoIP: geo, RestartRequired: restart,
@@ -93,6 +93,7 @@ func (a *App) storeDebug(cfg *config.Config, snap *policy.Snapshot,
 		d.Clients = append(d.Clients, debugClient{Name: c.Name, Policies: c.Policies})
 	}
 	a.debug.Store(d)
+	return d
 }
 
 // recordReload records the result of the last reload attempt.
@@ -121,22 +122,8 @@ func withStatuses(lists []debugList, statuses map[string][]iplist.SourceStatus) 
 	return out
 }
 
-// metricsState returns the exported state of a newly applied configuration.
-func metricsState(cfg *config.Config, snap *policy.Snapshot, lists map[string]*iplist.List,
-	geo []geoInfo,
-) metrics.State {
-	s := metrics.State{Rules: snap.RuleCount(), Policies: len(snap.Policies())}
-	for _, l := range cfg.Lists {
-		built := lists[l.Name]
-		s.Lists = append(s.Lists, listState(l.Name, built.Table.Size4(), built.Table.Size6(),
-			built.Sources))
-	}
-	s.GeoIP = geoStates(geo)
-	return s
-}
-
-// metricsStateFromDebug returns the exported state after a status update.
-func metricsStateFromDebug(d *debugState) metrics.State {
+// metricsState returns the exported state of d.
+func metricsState(d *debugState) metrics.State {
 	s := metrics.State{Policies: len(d.Policies), GeoIP: geoStates(d.GeoIP)}
 	for _, p := range d.Policies {
 		s.Rules += len(p.Rules)

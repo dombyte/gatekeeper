@@ -21,7 +21,7 @@ const (
 func logDecision(log zerolog.Logger, st *State, d policy.Decision, req *policy.Request,
 	ref *requestRef,
 ) {
-	if st.LogDecisions == LogNone || (st.LogDecisions == LogDeny && d.Allowed) {
+	if !st.logs(d) {
 		return
 	}
 	ev := log.Info().Str("decision", decisionName(d.Allowed)).Str("reason", d.Reason.String())
@@ -33,6 +33,11 @@ func logDecision(log zerolog.Logger, st *State, d policy.Decision, req *policy.R
 		ev = ev.Str("country", util.UnpackCountry(d.Country))
 	}
 	ev.Msg("decision")
+}
+
+// logs reports whether the decision log has a line for d.
+func (st *State) logs(d policy.Decision) bool {
+	return st.LogDecisions == LogAll || (st.LogDecisions == LogDeny && !d.Allowed)
 }
 
 // truncate returns at most the first n bytes of s.

@@ -208,6 +208,10 @@ func (a *Admin) debugState(w http.ResponseWriter, _ *http.Request) {
 
 // reload runs the reload pipeline and reports its result.
 func (a *Admin) reload(w http.ResponseWriter, r *http.Request) {
+	// A reload may fetch new URL lists for longer than server.write_timeout, and the
+	// answer is its result: the fetch timeouts bound it instead.
+	// A writer without deadlines (tests) has none to lift.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{}) //nolint:errcheck // see above
 	if err := a.d.Reloader.Reload(r.Context()); err != nil {
 		writeJSON(w, http.StatusInternalServerError, errorBody{err.Error()})
 		return
