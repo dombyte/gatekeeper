@@ -180,3 +180,19 @@ func TestDecide_Routing(t *testing.T) {
 		assert.Equal(t, http.StatusNotFound, w.Code, target)
 	}
 }
+
+// Header names that differ only in case are one header with two values, as on /verify:
+// none may replace the other, which Go's random map order would decide.
+func TestDecide_HeaderSpellings(t *testing.T) {
+	t.Parallel()
+	const body = `"ip":"192.0.2.5","headers":{"x-role":"guest","X-Role":"admin"}`
+	p, _ := newPublicHandler(t, withClient(testState(t, &recorder{}), "role"), nil)
+	a := newAdminHandler(t, "", nil)
+	for range 50 {
+		w := httptest.NewRecorder()
+		p.ServeHTTP(w, decideReq("/decide/role", clientToken, "{"+body+"}"))
+		require.Equal(t, http.StatusForbidden, w.Code)
+		c := adminDo(a, http.MethodPost, "/check", "", `{"policy":"role",`+body+"}")
+		require.Contains(t, c.Body.String(), `"allowed": false`)
+	}
+}

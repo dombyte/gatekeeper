@@ -114,7 +114,7 @@ func decideRequest(w http.ResponseWriter, r *http.Request) (policy.Request, poli
 	}
 	req := policy.Request{IP: ip, Header: make(http.Header, len(in.Headers))}
 	for k, v := range in.Headers {
-		req.Header.Set(k, v)
+		req.Header.Add(k, v) // x-a and X-A: two values, none replaced
 	}
 	return req, policy.ReasonRule
 }

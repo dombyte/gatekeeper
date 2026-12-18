@@ -186,7 +186,7 @@ func CheckRequestFor(in *CheckRequest) (*policy.Request, error) {
 		}
 	}
 	for k, v := range in.Headers {
-		req.Header.Set(k, v)
+		req.Header.Add(k, v) // x-a and X-A: two values, none replaced
 	}
 	return req, nil
 }

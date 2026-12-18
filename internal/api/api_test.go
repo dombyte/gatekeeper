@@ -75,6 +75,7 @@ policies:
   open: [{name: all, allow: always}]
   office: [{name: day, allow: {time: {hours: ["08:00-18:00"]}}}]
   nodebug: [{name: debug, deny: {header: {X-Debug: present}}}, {name: rest, allow: always}]
+  role: [{name: guest, deny: {header: {X-Role: {equals: guest}}}}, {name: rest, allow: always}]
 `
 
 func testState(t testing.TB, rec api.Recorder) *api.State {
