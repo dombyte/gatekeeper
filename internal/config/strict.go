@@ -358,6 +358,11 @@ func expandNode(n *yaml.Node, getenv func(string) string, path string) []error {
 
 // expandScalar expands the value of the scalar node n (see expandNode).
 func expandScalar(n *yaml.Node, getenv func(string) string, path string) []error {
+	if badReference(n.Value) {
+		return []error{&FieldError{Path: path, Problem: fmt.Sprintf(
+			"malformed ${ (line %d): use ${VAR} or ${VAR:-default without $}, or $$ for a $",
+			n.Line)}}
+	}
 	v, missing := expand(n.Value, getenv)
 	errs := make([]error, 0, len(missing))
 	for _, name := range missing {
@@ -380,6 +385,22 @@ func expandScalar(n *yaml.Node, getenv func(string) string, path string) []error
 		}
 	}
 	return errs
+}
+
+// badReference reports a "${" that would not expand as it reads. os.Expand silently drops
+// an unclosed or empty one ("${TOKEN" → "TOKEN") and ends a reference at the first "}",
+// and a default is taken as written, so no "$" may be in it ("${A:-${B}}").
+func badReference(s string) bool {
+	const escaped = "\x00" // stands for "$$"; YAML text cannot hold it unescaped
+	parts := strings.Split(strings.ReplaceAll(s, "$$", escaped), "${")
+	for _, p := range parts[1:] {
+		body, _, closed := strings.Cut(p, "}")
+		if !closed || body == "" || strings.HasPrefix(body, ":-") ||
+			strings.ContainsAny(body, "$"+escaped) {
+			return true
+		}
+	}
+	return false
 }
 
 // isNullToken reports whether s is a YAML scalar that resolves to null.

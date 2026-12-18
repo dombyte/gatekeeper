@@ -360,8 +360,10 @@ gatekeeper is a **long-running** process.
   (optional) names the header with the proxy's request ID.
 - `${VAR}` and `${VAR:-default}` in scalar values are expanded once at load time from the
   process environment; `$$` is a literal `$`. An unset variable without default is an
-  error with the field path. Secrets (admin token, list headers, API keys in header
-  matchers) come in this way, never written into committed files.
+  error with the field path, and so is a `${` without `}` or without a name. A default is
+  taken as written and may not contain `$`. Secrets
+  (admin token, list headers, API keys in header matchers) come in this way, never written
+  into committed files.
 - Relative paths (`sources`, list `file`, `geoip`, `cache_dir`, `log.file`) resolve
   against the directory of the file that contains them.
 - Validation returns all problems at once, with field paths: `trusted_proxies` not empty
