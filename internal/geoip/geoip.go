@@ -482,15 +482,3 @@ func (d *Data) Infos() []Info {
 	}
 	return out
 }
-
-// fileID identifies a file version for change detection.
-type fileID struct {
-	info os.FileInfo
-}
-
-// same reports whether the file at path is still the version recorded in f.
-func (f fileID) same(path string) bool {
-	now, err := os.Stat(path)
-	return err == nil && os.SameFile(f.info, now) && now.Size() == f.info.Size() &&
-		now.ModTime().Equal(f.info.ModTime())
-}

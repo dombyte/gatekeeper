@@ -68,9 +68,7 @@ var errStopping = errors.New("app: shutting down")
 
 // autoReload reloads after a change; a failure is logged and counted by reload.
 func (a *App) autoReload(ctx context.Context, trigger string, changed watch.Kind) {
-	if a.reload(ctx, trigger, changed) != nil {
-		return
-	}
+	_ = a.reload(ctx, trigger, changed) //nolint:errcheck // reload records its failure
 }
 
 // reload builds and applies a new state after changed files. The configuration is read

@@ -53,7 +53,7 @@ type node struct {
 	bits    []uint64
 	numbers []uint32 // sorted AS numbers
 	strs    []string // header values (equals, prefix, suffix, contains)
-	regexes []*regexp.Regexp
+	regex   *regexp.Regexp
 	header  string         // canonical header name
 	zone    *time.Location // time zone of a time matcher
 	mode    uint8          // header match mode
@@ -239,7 +239,7 @@ func (n *node) matchHeaderValue(v string) bool {
 	case headerContains:
 		return matchAnyString(n.strs, v, strings.Contains)
 	default:
-		return matchAnyRegex(n.regexes, v)
+		return n.regex.MatchString(v)
 	}
 }
 
@@ -247,16 +247,6 @@ func (n *node) matchHeaderValue(v string) bool {
 func matchAnyString(want []string, s string, match func(s, w string) bool) bool {
 	for _, w := range want {
 		if match(s, w) {
-			return true
-		}
-	}
-	return false
-}
-
-// matchAnyRegex reports whether any of res matches s.
-func matchAnyRegex(res []*regexp.Regexp, s string) bool {
-	for _, re := range res {
-		if re.MatchString(s) {
 			return true
 		}
 	}

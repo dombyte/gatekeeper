@@ -2,6 +2,8 @@ package geoip
 
 import (
 	"os"
+
+	"github.com/dombyte/gatekeeper/internal/util"
 )
 
 // Paths are the configured database files; "" means not configured.
@@ -22,7 +24,7 @@ type Loader struct {
 // loaded is the last build of one database.
 type loaded[T any] struct {
 	path string
-	id   fileID
+	info os.FileInfo
 	db   T
 }
 
@@ -51,16 +53,16 @@ func get[T any](prev *loaded[T], path string, load func(string) (T, error),
 	if path == "" {
 		return loaded[T]{}, nil
 	}
-	if prev.path == path && prev.id.same(path) {
-		return *prev, nil
-	}
 	info, err := os.Stat(path)
 	if err != nil {
 		return loaded[T]{}, err
+	}
+	if prev.path == path && util.SameVersion(prev.info, info) {
+		return *prev, nil
 	}
 	db, err := load(path)
 	if err != nil {
 		return loaded[T]{}, err
 	}
-	return loaded[T]{path: path, id: fileID{info: info}, db: db}, nil
+	return loaded[T]{path: path, info: info, db: db}, nil
 }

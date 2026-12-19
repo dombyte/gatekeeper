@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"net/url"
 	"slices"
@@ -149,7 +150,7 @@ func (v *validator) urlSource(file, path string, s ListSource) {
 	if s.Timeout <= 0 {
 		v.addf(file, path+".timeout", "must be > 0")
 	}
-	for _, name := range sortedKeys(s.Headers) {
+	for _, name := range slices.Sorted(maps.Keys(s.Headers)) {
 		v.headerName(file, path+".headers", name)
 	}
 }

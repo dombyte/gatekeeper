@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -318,20 +319,20 @@ func sameFile(a, b string) bool {
 // naming both files.
 func (b *builder) merge(file string, f *SourceFile) {
 	resolve := resolver(filepath.Dir(file))
-	for _, name := range sortedKeys(f.Lists) {
+	for _, name := range slices.Sorted(maps.Keys(f.Lists)) {
 		if b.claim(b.lists, "list", name, file, "lists."+name) {
 			b.cfg.Lists = append(b.cfg.Lists, List{
 				Name: name, File: file, Sources: resolveSources(f.Lists[name], resolve),
 			})
 		}
 	}
-	for _, name := range sortedKeys(f.Policies) {
+	for _, name := range slices.Sorted(maps.Keys(f.Policies)) {
 		if b.claim(b.policies, "policy", name, file, "policies."+name) {
 			b.cfg.Policies = append(b.cfg.Policies,
 				Policy{Name: name, File: file, Rules: f.Policies[name]})
 		}
 	}
-	for _, name := range sortedKeys(f.Clients) {
+	for _, name := range slices.Sorted(maps.Keys(f.Clients)) {
 		if b.claim(b.clients, "client", name, file, "clients."+name) {
 			c := f.Clients[name]
 			c.Name, c.File = name, file
@@ -394,14 +395,4 @@ func resolver(dir string) func(string) string {
 		}
 		return filepath.Join(dir, p)
 	}
-}
-
-// sortedKeys returns the keys of m in order.
-func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	return keys
 }

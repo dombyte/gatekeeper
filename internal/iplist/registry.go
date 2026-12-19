@@ -317,7 +317,7 @@ func (r *Registry) fileSource(src SourceSpec) (*bart.Lite, SourceStatus, error) 
 		r.files[src.File] = st
 	}
 	info, err := os.Stat(src.File)
-	if err == nil && st.table != nil && sameFile(st.info, info) {
+	if err == nil && st.table != nil && util.SameVersion(st.info, info) {
 		return st.table, st.status, nil
 	}
 	var table *bart.Lite
@@ -371,11 +371,6 @@ func loadFile(path string, info os.FileInfo, maxSize int64) (*bart.Lite, error) 
 	}
 	table = table.AggregatePersist()
 	return table, nil
-}
-
-// sameFile reports whether b is the same, unchanged file as a.
-func sameFile(a, b os.FileInfo) bool {
-	return a != nil && os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }
 
 // ErrNoData is returned for a URL source that could not be fetched and has no usable

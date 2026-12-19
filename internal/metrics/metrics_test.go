@@ -24,7 +24,6 @@ import (
 type noGeo struct{}
 
 func (noGeo) Country(netip.Addr) (uint16, bool)            { return 0, false }
-func (noGeo) HasCountry() bool                             { return false }
 func (noGeo) Location(netip.Addr) (uint32, bool)           { return 0, false }
 func (noGeo) LocationCount() int                           { return 0 }
 func (noGeo) LocationInfo(uint32) (uint16, string, string) { return 0, "", "" }

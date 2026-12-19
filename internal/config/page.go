@@ -3,7 +3,9 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 )
 
 // maxPageSize bounds a deny page template: a page is sent with every deny.
@@ -35,7 +37,7 @@ func readPages(file string, p *DenyPage) []error {
 		page.Text = text
 	}
 	read("response.deny_page.template", &p.Page)
-	for _, name := range sortedKeys(p.Policies) {
+	for _, name := range slices.Sorted(maps.Keys(p.Policies)) {
 		page := p.Policies[name]
 		read("response.deny_page.policies."+name+".template", &page)
 		p.Policies[name] = page
@@ -66,7 +68,7 @@ func (c *Config) TemplateFiles() []string {
 	if p.Template != "" {
 		out = append(out, p.Template)
 	}
-	for _, name := range sortedKeys(p.Policies) {
+	for _, name := range slices.Sorted(maps.Keys(p.Policies)) {
 		if t := p.Policies[name].Template; t != "" {
 			out = append(out, t)
 		}
@@ -84,7 +86,7 @@ func (v *validator) denyPage(file string) {
 	if p.Template == "" && len(p.Data) > 0 {
 		v.addf(file, "response.deny_page.data", "needs response.deny_page.template")
 	}
-	for _, name := range sortedKeys(p.Policies) {
+	for _, name := range slices.Sorted(maps.Keys(p.Policies)) {
 		v.pageOverride(file, name, p.Policies[name], p.Template != "")
 	}
 }

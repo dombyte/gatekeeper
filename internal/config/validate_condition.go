@@ -1,6 +1,7 @@
 package config
 
 import (
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -46,7 +47,7 @@ func (v *validator) condition(file, path string, c *Condition) {
 		// An empty map adds no matcher: the condition would match every request.
 		v.addf(file, path+".header", "must not be empty")
 	}
-	for _, name := range sortedKeys(c.Header) {
+	for _, name := range slices.Sorted(maps.Keys(c.Header)) {
 		v.headerName(file, path+".header", name)
 		if reason, bad := forbiddenHeader(name); bad {
 			v.addf(file, joinPath(path+".header", name), "%s", reason)
