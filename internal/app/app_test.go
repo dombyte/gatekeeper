@@ -120,6 +120,8 @@ func TestApp_StartupAndVerify(t *testing.T) {
 
 	raw, err := json.Marshal(a.DebugState())
 	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"last_success":`, "snake_case like the rest of the state")
+	assert.NotContains(t, string(raw), `"LastSuccess":`)
 	var d debugState
 	require.NoError(t, json.Unmarshal(raw, &d))
 	assert.Len(t, d.Policies, 2)

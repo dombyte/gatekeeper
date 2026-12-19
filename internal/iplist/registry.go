@@ -53,19 +53,19 @@ type List struct {
 // SourceStatus is the state of one source.
 type SourceStatus struct {
 	// Kind is KindFile or KindURL.
-	Kind string
+	Kind string `json:"kind"`
 	// Location is the file path or the redacted URL.
-	Location string
+	Location string `json:"location"`
 	// Up reports whether the last load or fetch succeeded.
-	Up bool
+	Up bool `json:"up"`
 	// Entries is the number of prefixes of the source's current data.
-	Entries int
+	Entries int `json:"entries"`
 	// LastSuccess is the time of the last successful load or fetch.
-	LastSuccess time.Time
+	LastSuccess time.Time `json:"last_success"`
 	// LastError is the error of the last failed load or fetch, if any.
-	LastError string
+	LastError string `json:"last_error,omitempty"`
 	// Errors counts failed loads and fetches since the start.
-	Errors uint64
+	Errors uint64 `json:"errors"`
 }
 
 // Settings configure the registry.

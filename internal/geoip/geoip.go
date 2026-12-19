@@ -35,15 +35,15 @@ var (
 // Info describes a loaded database.
 type Info struct {
 	// Kind is KindCountry, KindCity or KindASN.
-	Kind string
+	Kind string `json:"kind"`
 	// Path is the file.
-	Path string
+	Path string `json:"path"`
 	// DatabaseType is the type from the file's metadata, e.g. GeoLite2-City.
-	DatabaseType string
+	DatabaseType string `json:"database_type"`
 	// BuildTime is the build date from the file's metadata.
-	BuildTime time.Time
+	BuildTime time.Time `json:"build_time"`
 	// Networks is the number of networks in the table.
-	Networks int
+	Networks int `json:"networks"`
 }
 
 // Location is one distinct place of a City database.
