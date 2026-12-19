@@ -74,13 +74,13 @@ func TestRecorder(t *testing.T) {
 	d := s.Evaluate("b", &policy.Request{IP: v6})
 	d.Country = de
 	r.Decision("verify", d, v6, time.Millisecond)
-	r.Decision("check", policy.Decision{Reason: policy.ReasonUntrustedPeer}, netip.Addr{}, 0)
+	r.Decision("verify", policy.Decision{Reason: policy.ReasonUntrustedPeer}, netip.Addr{}, 0)
 	r.Decision("decide", policy.Decision{Reason: policy.ReasonBadRequest}, netip.Addr{}, 0)
 
 	req := m.requestVec.WithLabelValues
 	assert.InDelta(t, 1, testutil.ToFloat64(req("verify", "allow", "rule", "4")), 0)
 	assert.InDelta(t, 1, testutil.ToFloat64(req("verify", "deny", "rule", "6")), 0)
-	assert.InDelta(t, 1, testutil.ToFloat64(req("check", "deny", "untrusted_peer", "none")), 0)
+	assert.InDelta(t, 1, testutil.ToFloat64(req("verify", "deny", "untrusted_peer", "none")), 0)
 	assert.InDelta(t, 1, testutil.ToFloat64(req("decide", "deny", "bad_request", "none")), 0)
 	assert.InDelta(t, 1, testutil.ToFloat64(m.policyVec.WithLabelValues("a", "allow")), 0)
 	assert.InDelta(t, 1, testutil.ToFloat64(m.ruleVec.WithLabelValues("b", "#1", "deny")), 0)
@@ -95,13 +95,12 @@ func TestRecorder(t *testing.T) {
 		"gatekeeper_uptime_seconds 90",
 		`gatekeeper_requests_total{decision="allow",endpoint="verify",ip_version="4",reason="rule"} 1`,
 		`gatekeeper_rule_matches_total{action="allow",policy="a",rule="ok"} 1`,
-		`gatekeeper_request_duration_seconds_count{endpoint="verify"} 2`,
+		`gatekeeper_request_duration_seconds_count{endpoint="verify"} 3`,
 		"go_goroutines",
 	} {
 		assert.Contains(t, out, want)
 	}
 	assert.NotContains(t, out, `country="AT"`, "only seen countries appear")
-	assert.NotContains(t, out, `reason="untrusted_peer",endpoint="verify"`)
 	assert.Equal(t, 4, strings.Count(out, "gatekeeper_requests_total{"), "only used series")
 }
 

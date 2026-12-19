@@ -649,7 +649,7 @@ time.
 | `gatekeeper_build_info` | `version`, `commit`, `go_version` | always 1 |
 | `gatekeeper_start_time_seconds` | | process start (Unix time) |
 | `gatekeeper_uptime_seconds` | | seconds since start |
-| `gatekeeper_requests_total` | `endpoint`, `decision`, `reason`, `ip_version` | decisions; `endpoint` `verify`, `check` or `decide`, `ip_version` 4, 6 or `none` |
+| `gatekeeper_requests_total` | `endpoint`, `decision`, `reason`, `ip_version` | decisions; `endpoint` `verify` or `decide`, `ip_version` 4, 6 or `none` |
 | `gatekeeper_requests_by_country_total` | `country`, `decision` | only with a country source; `unknown` without data |
 | `gatekeeper_policy_requests_total` | `policy`, `decision` | decisions per policy |
 | `gatekeeper_rule_matches_total` | `policy`, `rule`, `action` | which rule decided |

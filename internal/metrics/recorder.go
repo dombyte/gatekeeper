@@ -85,10 +85,8 @@ func (r *Recorder) Decision(endpoint string, d policy.Decision, ip netip.Addr,
 // endpointIndex returns the index of endpoint in endpoints (verify for unknown ones).
 func endpointIndex(endpoint string) int {
 	switch endpoint {
-	case "check":
-		return 1
 	case "decide":
-		return 2 //nolint:mnd // index in endpoints
+		return 1
 	default:
 		return 0
 	}

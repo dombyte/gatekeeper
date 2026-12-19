@@ -27,14 +27,14 @@ var ErrMissingDependency = errors.New("metrics: missing dependency")
 
 // Sizes of the label value sets of the pre-bound request counters.
 const (
-	numEndpoints  = 3
+	numEndpoints  = 2
 	numDecisions  = 2
 	numIPVersions = 3
 )
 
 // Label values; the position is the index of the pre-bound counters.
 func endpointLabels() [numEndpoints]string {
-	return [...]string{"verify", "check", "decide"}
+	return [...]string{"verify", "decide"}
 }
 
 func decisionLabels() [numDecisions]string { return [...]string{"deny", "allow"} }
