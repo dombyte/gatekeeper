@@ -86,14 +86,14 @@ func Check(ctx context.Context, opts Options, in *api.CheckRequest) (api.CheckRe
 	if err != nil {
 		return api.CheckResponse{}, err
 	}
+	req, err := api.CheckRequestFor(in) // before build: it may fetch lists
+	if err != nil {
+		return api.CheckResponse{}, err
+	}
 	r, err := build(ctx, cfg, iplist.Settings{
 		CacheDir: cfg.CacheDir, ReadOnlyCache: true,
 		NoRefresh: true,
 	}, true)
-	if err != nil {
-		return api.CheckResponse{}, err
-	}
-	req, err := api.CheckRequestFor(in)
 	if err != nil {
 		return api.CheckResponse{}, err
 	}

@@ -240,6 +240,12 @@ func TestValidateAndCheck(t *testing.T) {
 	_, err = Check(context.Background(), options(path, io.Discard),
 		&api.CheckRequest{IP: "192.0.2.11"})
 	require.ErrorContains(t, err, "policy: required")
+
+	// A bad request is reported before the lists are loaded, which may fetch for long.
+	require.NoError(t, os.Remove(filepath.Join(filepath.Dir(path), "admins.txt")))
+	_, err = Check(context.Background(), options(path, io.Discard),
+		&api.CheckRequest{IP: "x", Policy: "open"})
+	require.ErrorContains(t, err, "ip: not an IP address")
 }
 
 func TestHealthcheck_Down(t *testing.T) {
