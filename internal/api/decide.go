@@ -95,7 +95,7 @@ func (st *State) client(h http.Header) *Client {
 // unauthorized answers a request without a known token: 401 and no body.
 func (p *Public) unauthorized(w http.ResponseWriter, r *http.Request, st *State) {
 	peer, _ := peerAddr(r)
-	p.warn.Warn().Str("peer", formatIP(peer, st.LogIP)).Msg("decide without a known token")
+	p.warn.Warn().Func(peerField(peer, st.LogIP)).Msg("decide without a known token")
 	w.Header()["Www-Authenticate"] = p.headers.bearer
 	w.WriteHeader(http.StatusUnauthorized)
 }

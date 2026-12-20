@@ -176,7 +176,7 @@ func (p *Public) denied(w http.ResponseWriter, r *http.Request, name string) {
 func (p *Public) request(r *http.Request, st *State) (policy.Request, policy.Reason) {
 	peer, ok := peerAddr(r)
 	if !ok || !st.TrustedProxies.Contains(peer) {
-		p.warn.Warn().Str("peer", formatIP(peer, st.LogIP)).Msg("request from an untrusted peer")
+		p.warn.Warn().Func(peerField(peer, st.LogIP)).Msg("request from an untrusted peer")
 		return policy.Request{IP: peer}, policy.ReasonUntrustedPeer
 	}
 	req := policy.Request{Header: r.Header}

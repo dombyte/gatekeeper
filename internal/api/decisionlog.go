@@ -67,6 +67,12 @@ func decisionName(allowed bool) string {
 	return "deny"
 }
 
+// peerField adds the peer to a warning; the address is formatted only when the sampled
+// line is written, not for every request of a flood.
+func peerField(peer netip.Addr, mode IPMode) func(*zerolog.Event) {
+	return func(ev *zerolog.Event) { ev.Str("peer", formatIP(peer, mode)) }
+}
+
 // formatIP returns ip as configured by mode: complete, truncated to its /24 (IPv4) or
 // /48 (IPv6) network, or empty.
 func formatIP(ip netip.Addr, mode IPMode) string {
