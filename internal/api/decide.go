@@ -43,11 +43,12 @@ func (p *Public) decide(w http.ResponseWriter, r *http.Request, name string) {
 	var ref requestRef
 	ref.read(r.Header, st.IDHeader)
 	ref.generate()
-	p.writeDecision(w, st, d.Allowed, &ref)
 	st.Recorder.Decision(EndpointDecide, d, req.IP, p.d.Clock.Now().Sub(start))
 	if st.logs(d) { // the client's logger allocates
 		logDecision(p.d.Log.With().Str("client", c.Name).Logger(), st, d, &req, &ref)
 	}
+	// Written last: a panic above must not add a deny to an answer already sent.
+	p.writeDecision(w, st, d.Allowed, &ref)
 }
 
 // decideFor reads the request from the body and decides it by the named policy, when

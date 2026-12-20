@@ -64,7 +64,7 @@ func NewAdmin(d AdminDeps, token string, stopping *atomic.Bool) (*Admin, error) 
 func (a *Admin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		if v := recover(); v != nil {
-			logPanic(a.d.Log, r, v)
+			logPanic(a.d.Log, r, v, requestRef{})
 			writeJSON(w, http.StatusInternalServerError, errorBody{"internal error"})
 		}
 	}()

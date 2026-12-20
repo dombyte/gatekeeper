@@ -6,15 +6,21 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/dombyte/gatekeeper/internal/api"
 	"github.com/dombyte/gatekeeper/internal/policy"
+	"github.com/dombyte/gatekeeper/internal/util/clocktest"
 )
 
 const clientToken = "client-secret-token"
@@ -195,4 +201,58 @@ func TestDecide_HeaderSpellings(t *testing.T) {
 		c := adminDo(a, http.MethodPost, "/check", "", `{"policy":"role",`+body+"}")
 		require.Contains(t, c.Body.String(), `"allowed": false`)
 	}
+}
+
+// A panic is counted for the endpoint it happened on: /decide keeps its JSON answer and
+// /denied, which decides nothing, is not counted.
+func TestPublic_PanicPerEndpoint(t *testing.T) {
+	t.Parallel()
+	serve := func(r *http.Request) (*httptest.ResponseRecorder, *recorder) {
+		rec := &recorder{}
+		p, err := api.NewPublic(api.PublicDeps{
+			State: &panicSource{st: testState(t, rec)},
+			Clock: clocktest.New(time.Now()), Log: zerolog.Nop(),
+		}, &atomic.Bool{})
+		require.NoError(t, err)
+		w := httptest.NewRecorder()
+		p.ServeHTTP(w, r)
+		assert.Equal(t, http.StatusForbidden, w.Code)
+		return w, rec
+	}
+	w, rec := serve(decideReq("/decide/open", clientToken, `{"ip":"192.0.2.5"}`))
+	assert.Regexp(t, refBody, w.Body.String())
+	endpoint, d := rec.last()
+	assert.Equal(t, api.EndpointDecide, endpoint)
+	assert.Equal(t, policy.ReasonInternalError, d.Reason)
+
+	_, rec = serve(forwarded("/denied/open", "127.0.0.1:1", fwd("192.0.2.5")))
+	assert.Empty(t, rec.decisions)
+}
+
+// panicRecorder panics on the first decision it records.
+type panicRecorder struct {
+	recorder
+	once sync.Once
+}
+
+func (p *panicRecorder) Decision(endpoint string, d policy.Decision, ip netip.Addr,
+	elapsed time.Duration,
+) {
+	p.once.Do(func() { panic("boom") })
+	p.recorder.Decision(endpoint, d, ip, elapsed)
+}
+
+// A panic after the decision must not append a deny to an allow already written, and the
+// ref of the answer is in the panic line.
+func TestDecide_PanicAfterDecision(t *testing.T) {
+	t.Parallel()
+	var log bytes.Buffer
+	st := withClient(testState(t, &panicRecorder{}), "open")
+	p, _ := newPublicHandler(t, st, &log)
+	w := httptest.NewRecorder()
+	p.ServeHTTP(w, decideReq("/decide/open", clientToken, `{"ip":"192.0.2.5"}`))
+	assert.Equal(t, http.StatusForbidden, w.Code)
+	require.Regexp(t, refBody, w.Body.String())
+	ref := strings.Split(w.Body.String(), `"`)[5]
+	assert.Contains(t, log.String(), `"ref":"`+ref+`"`)
 }
