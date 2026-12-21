@@ -229,12 +229,14 @@ func TestEvaluate_Rules(t *testing.T) {
 		{"regex header", "headers", ipRU, http.Header{"X-Id": {"zz", "abc"}}, true, ReasonRule, "re"},
 		{"absent", "headers", ipRU, nil, false, ReasonRule, "nokey"},
 		{"present", "headers", ipRU, http.Header{"X-Api-Key": {""}}, true, ReasonRule, "haskey"},
-		// Backends read X_Api_Key as X-Api-Key: the matchers see both spellings.
-		{"present as X_api_key", "headers", ipRU, http.Header{"X_api_key": {"k"}}, true, ReasonRule, "haskey"},
-		{"regex on X_id", "headers", ipRU, http.Header{"X_id": {"abc"}}, true, ReasonRule, "re"},
+		// Another spelling never widens an allow: the client could add it next to the
+		// header the proxy set.
+		{"allow present ignores X_api_key", "headers", ipRU, http.Header{"X_api_key": {"k"}}, false, ReasonRule, "nokey"},
+		{"allow regex ignores X_id", "headers", ipRU, http.Header{"X_id": {"abc"}}, false, ReasonRule, "nokey"},
+		{"deny sees User_agent", "headers", ipRU, http.Header{"User_agent": {"curl/8"}}, false, ReasonRule, "curl"},
 		{"other header is no key", "headers", ipRU, http.Header{"X-Api-Kez": {"k"}}, false, ReasonRule, "nokey"},
 		{"suffix", "headers", ipRU, http.Header{"X-Client-Dn": {"CN=a,O=Other"}}, true, ReasonRule, "dn"},
-		{"suffix as X_client_dn", "headers", ipRU, http.Header{"X_client_dn": {"CN=a,O=Example"}}, true, ReasonRule, "dn"},
+		{"allow suffix ignores X_client_dn", "headers", ipRU, http.Header{"X_client_dn": {"CN=a,O=Example"}}, false, ReasonRule, "nokey"},
 		{"no suffix", "headers", ipRU, http.Header{"X-Client-Dn": {"CN=a,O=Example,C=DE"}}, false, ReasonRule, "nokey"},
 		{"contains", "headers", ipRU, http.Header{"User-Agent": {"Mozilla", "x curl/8.1"}}, false, ReasonRule, "curl"},
 		{"contains is case-sensitive", "headers", ipRU, http.Header{"User-Agent": {"wget"}}, false, ReasonRule, "nokey"},
@@ -381,6 +383,45 @@ func TestEvaluate_Country(t *testing.T) {
 	assert.Equal(t, GeoInfo{Continent: "NA", ASN: 64511, ASNOrg: "Example Hosting GmbH"},
 		snap.Geo(ipHost))
 	assert.Equal(t, GeoInfo{Country: "DE", ASN: 64496}, snap.Geo(ipBlocked))
+}
+
+// Other spellings of a header ('_' for '-') count only where that makes the decision
+// stricter: the action, every `not` and `absent` each turn that around.
+func TestEvaluate_HeaderSpellings(t *testing.T) {
+	t.Parallel()
+	const deny, allow = false, true
+	forged := http.Header{"X-V": {"NONE"}, "X_v": {"OK"}}
+	underscore := http.Header{"X_v": {"OK"}}
+	tests := []struct {
+		name   string
+		rule   string
+		header http.Header
+		want   bool // allowed; a second rule decides the opposite of the first
+	}{
+		{"allow equals", "allow: {header: {X-V: {equals: OK}}}", forged, deny},
+		{"deny equals", "deny: {header: {X-V: {equals: OK}}}", forged, deny},
+		{"allow not equals", "allow: {not: {header: {X-V: {equals: OK}}}}", forged, deny},
+		{"deny not equals", "deny: {not: {header: {X-V: {equals: OK}}}}", forged, deny},
+		{"deny not not equals", "deny: {not: {not: {header: {X-V: {equals: OK}}}}}", forged, deny},
+		{"allow present", "allow: {header: {X-V: present}}", underscore, deny},
+		{"deny present", "deny: {header: {X-V: present}}", underscore, deny},
+		{"allow absent", "allow: {header: {X-V: absent}}", underscore, deny},
+		{"deny absent", "deny: {header: {X-V: absent}}", underscore, deny},
+		{"allow not absent", "allow: {not: {header: {X-V: absent}}}", underscore, deny},
+		{"deny not absent", "deny: {not: {header: {X-V: absent}}}", underscore, deny},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			other := "allow"
+			if strings.HasPrefix(tt.rule, "allow") {
+				other = "deny"
+			}
+			snap, _ := compile(t, "version: 1\ntrusted_proxies: [127.0.0.1]\n"+
+				"policies:\n  p:\n    - "+tt.rule+"\n    - "+other+": always\n")
+			assert.Equal(t, tt.want, eval(snap, "p", ipOther, tt.header).Allowed)
+		})
+	}
 }
 
 func TestReasonAndAction(t *testing.T) {

@@ -58,6 +58,7 @@ type node struct {
 	zone    *time.Location // time zone of a time matcher
 	mode    uint8          // header match mode
 	days    uint8          // weekdays of a time matcher, bits by time.Weekday
+	fold    bool           // header: other spellings of the name count too
 }
 
 // match reports whether the request of c matches n.
@@ -144,10 +145,10 @@ func (n *node) matchTime(c *evalCtx) bool {
 	return hasBit(n.bits, h*minutesPerHour+m)
 }
 
-// matchHeader checks one header of the request; any of its values may match. Names that
-// differ only in '-' and '_' (and case) count as the same header: CGI, PHP and WSGI
-// backends read X-Debug and X_Debug as one variable, so a deny on X-Debug must also see
-// X_Debug.
+// matchHeader checks one header of the request; any of its values may match. CGI, PHP
+// and WSGI backends read X-Debug and X_Debug as one variable, so a deny on X-Debug must
+// also see X_Debug. Where seeing it would widen access instead (an allow), only the exact
+// name counts: a client could add X_Debug next to the X-Debug the proxy set.
 func (n *node) matchHeader(c *evalCtx) bool {
 	switch n.mode {
 	case headerPresent:
@@ -158,10 +159,14 @@ func (n *node) matchHeader(c *evalCtx) bool {
 	return n.matchAnySpelling(c.header)
 }
 
-// matchAnySpelling reports whether a value of the header, in any spelling, matches.
+// matchAnySpelling reports whether a value of the header matches, in any spelling when
+// the node folds them.
 func (n *node) matchAnySpelling(h http.Header) bool {
 	if n.matchValues(h[n.header]) {
 		return true
+	}
+	if !n.fold {
+		return false
 	}
 	for name, values := range h {
 		if name != n.header && sameHeaderName(name, n.header) && n.matchValues(values) {
@@ -171,10 +176,14 @@ func (n *node) matchAnySpelling(h http.Header) bool {
 	return false
 }
 
-// headerPresent reports whether the request has the header in any spelling.
+// headerPresent reports whether the request has the header, in any spelling when the
+// node folds them.
 func (n *node) headerPresent(h http.Header) bool {
 	if len(h[n.header]) > 0 {
 		return true
+	}
+	if !n.fold {
+		return false
 	}
 	for name, values := range h {
 		if len(values) > 0 && sameHeaderName(name, n.header) {

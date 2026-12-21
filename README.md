@@ -499,8 +499,10 @@ gatekeeper version
   (nor `continent`, `asn_org`), so a
   `deny: {country: […]}` allow-list does not cover unknown addresses; prefer
   `deny: {not: {country: […]}}` to deny what you cannot place.
-- Header matchers treat `X-Api-Key` and `X_Api_Key` as one header (CGI, PHP and WSGI
-  backends do). A deny on the presence of a client header is still only as strong as
+- In a `deny`, header matchers treat `X-Api-Key` and `X_Api_Key` as one header (CGI, PHP
+  and WSGI backends do). An `allow` matches the written name only, so a client cannot add
+  the other spelling next to a header your proxy set (`not` and `absent` are handled the
+  same way: the other spelling never widens access). A deny on the presence of a client header is still only as strong as
   the client's cooperation: prefer allowing on a secret.
 - IP lists, `cidr` and `trusted_proxies` refuse ranges with host bits set
   (`10.1.2.3/8`): a typo or a truncated line must not widen a list. A cached copy of a

@@ -47,8 +47,9 @@
 # name it does not know is a warning, and the matcher matches nothing for that name.
 # `gatekeeper check` and POST /check show the continent, country, region, city, AS
 # number and organisation of an IP, so the exact names can be copied from there.
-# Header names are matched ignoring case, '-' and '_' alike (X_Api_Key is
-# X-Api-Key, as for CGI and PHP backends); values are case-sensitive.
+# Header names are matched ignoring case; values are case-sensitive. Where it makes the
+# decision stricter, '-' and '_' are alike (a deny on X-Debug also sees X_Debug, as CGI
+# and PHP backends read it). An allow matches the written name only.
 # `time` checks weekdays and hours independently in its zone: with weekdays [fri] and
 # hours [22:00-06:00], Friday 23:00 matches, Saturday 02:00 does not.
 

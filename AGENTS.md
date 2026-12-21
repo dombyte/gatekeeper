@@ -491,8 +491,11 @@ gatekeeper is a **long-running** process.
   `country`, `region`, `city`, `asn`, `asn_org`, `header` (`present`, `absent`, `equals`,
   `prefix`, `suffix`, `contains`, `regex` (RE2); `equals` compares in constant time;
   values are case-sensitive), `time` (`zone`, `weekdays`, `hours`). Header names match
-  ignoring case with `-` and `_` alike: CGI, PHP and WSGI backends read `X_Debug` as
-  `X-Debug`, so a deny on one sees the other.
+  ignoring case. `-` and `_` are alike only where that makes the decision stricter: CGI,
+  PHP and WSGI backends read `X_Debug` as `X-Debug`, so a deny on one sees the other,
+  while an allow matches the written name only (a client could add the other spelling next
+  to a header the proxy set). Every `not` and `absent` turns this around; it is fixed at
+  compile time.
 - GeoIP values are looked up lazily, at most once per request and value (country,
   continent, location, AS number), only when a matcher (or the country metric) needs
   them. An IP without data matches no `continent`, `country`, `region`, `city`, `asn` or

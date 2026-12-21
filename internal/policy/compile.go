@@ -83,6 +83,9 @@ type compiler struct {
 	zones    map[string]*time.Location // loaded once per Compile
 	snap     *Snapshot
 	warnings []string
+	// denying: a match of the condition being compiled leads to a deny. It starts as the
+	// rule's action and is turned around by every `not`.
+	denying bool
 }
 
 // policy compiles one callable policy and registers it by name.
@@ -144,6 +147,7 @@ func (c *compiler) rule(r config.Rule, name string) (Rule, error) {
 	if r.Deny != nil {
 		action, cond = ActionDeny, r.Deny
 	}
+	c.denying = action == ActionDeny
 	n, err := c.condition(cond)
 	if err != nil {
 		return Rule{}, fmt.Errorf("rule %s: %w", name, err)
@@ -194,6 +198,8 @@ func (c *compiler) headerParts(cond *config.Condition) ([]*node, error) {
 		if err != nil {
 			return nil, fmt.Errorf("header %s: %w", name, err)
 		}
+		// absent turns the match around once more.
+		n.fold = c.denying != (n.mode == headerAbsent)
 		out = append(out, n)
 	}
 	return out, nil
@@ -280,7 +286,9 @@ func (c *compiler) logicParts(cond *config.Condition) ([]*node, error) {
 		out = append(out, n)
 	}
 	if cond.Not != nil {
+		c.denying = !c.denying
 		ch, err := c.condition(cond.Not)
+		c.denying = !c.denying
 		if err != nil {
 			return nil, err
 		}

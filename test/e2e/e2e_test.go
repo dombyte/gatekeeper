@@ -49,9 +49,9 @@ func TestDecisions(t *testing.T) {
 			policy: "api", xff: "198.18.0.1",
 			headers: map[string]string{"X-Api-Key": apiKey + "x"},
 		}, 403},
-		{"api key as X_Api_Key", fwd{
+		{"api key as X_Api_Key does not allow", fwd{
 			policy: "api", xff: "198.18.0.1", headers: map[string]string{"X_Api_Key": apiKey},
-		}, 200},
+		}, 403},
 		{"header regex", fwd{
 			policy: "api", xff: "198.18.0.1", headers: map[string]string{"X-Client": "app/7"},
 		}, 200},
