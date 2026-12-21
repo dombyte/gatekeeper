@@ -53,19 +53,19 @@ type List struct {
 // SourceStatus is the state of one source.
 type SourceStatus struct {
 	// Kind is KindFile or KindURL.
-	Kind string
+	Kind string `json:"kind"`
 	// Location is the file path or the redacted URL.
-	Location string
+	Location string `json:"location"`
 	// Up reports whether the last load or fetch succeeded.
-	Up bool
+	Up bool `json:"up"`
 	// Entries is the number of prefixes of the source's current data.
-	Entries int
+	Entries int `json:"entries"`
 	// LastSuccess is the time of the last successful load or fetch.
-	LastSuccess time.Time
+	LastSuccess time.Time `json:"last_success"`
 	// LastError is the error of the last failed load or fetch, if any.
-	LastError string
+	LastError string `json:"last_error,omitempty"`
 	// Errors counts failed loads and fetches since the start.
-	Errors uint64
+	Errors uint64 `json:"errors"`
 }
 
 // Settings configure the registry.
@@ -229,7 +229,7 @@ func (r *Registry) merge(name string, tables []*bart.Lite) *bart.Lite {
 	for _, t := range tables {
 		out.Union(t)
 	}
-	out.Aggregate()
+	out = out.AggregatePersist()
 	r.merged[name] = mergedList{inputs: tables, table: out}
 	return out
 }
@@ -317,7 +317,7 @@ func (r *Registry) fileSource(src SourceSpec) (*bart.Lite, SourceStatus, error) 
 		r.files[src.File] = st
 	}
 	info, err := os.Stat(src.File)
-	if err == nil && st.table != nil && sameFile(st.info, info) {
+	if err == nil && st.table != nil && util.SameVersion(st.info, info) {
 		return st.table, st.status, nil
 	}
 	var table *bart.Lite
@@ -369,17 +369,13 @@ func loadFile(path string, info os.FileInfo, maxSize int64) (*bart.Lite, error) 
 	if err != nil {
 		return nil, err
 	}
-	table.Aggregate()
+	table = table.AggregatePersist()
 	return table, nil
 }
 
-// sameFile reports whether b is the same, unchanged file as a.
-func sameFile(a, b os.FileInfo) bool {
-	return a != nil && os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
-}
-
-// errNoData is returned for a URL source that could not be fetched and has no cache.
-var errNoData = errors.New("no data: fetch failed and no cached copy")
+// ErrNoData is returned for a URL source that could not be fetched and has no usable
+// cache: unlike the other errors of Build, it may pass by itself.
+var ErrNoData = errors.New("no data: fetch failed and no cached copy")
 
 // errNowEmpty is recorded when a file source that had entries now parses to none; the
 // last good table is kept (see fileSource).

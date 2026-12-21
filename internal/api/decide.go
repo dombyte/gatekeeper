@@ -2,7 +2,6 @@ package api
 
 import (
 	"crypto/sha256"
-	"encoding/json"
 	"net/http"
 	"strings"
 
@@ -43,9 +42,12 @@ func (p *Public) decide(w http.ResponseWriter, r *http.Request, name string) {
 	var ref requestRef
 	ref.read(r.Header, st.IDHeader)
 	ref.generate()
-	p.writeDecision(w, st, d.Allowed, &ref)
 	st.Recorder.Decision(EndpointDecide, d, req.IP, p.d.Clock.Now().Sub(start))
-	logDecision(p.d.Log.With().Str("client", c.Name).Logger(), st, d, &req, &ref)
+	if st.logs(d) { // the client's logger allocates
+		logDecision(p.d.Log.With().Str("client", c.Name).Logger(), st, d, &req, &ref)
+	}
+	// Written last: a panic above must not add a deny to an answer already sent.
+	p.writeDecision(w, st, d.Allowed, &ref)
 }
 
 // decideFor reads the request from the body and decides it by the named policy, when
@@ -92,7 +94,7 @@ func (st *State) client(h http.Header) *Client {
 // unauthorized answers a request without a known token: 401 and no body.
 func (p *Public) unauthorized(w http.ResponseWriter, r *http.Request, st *State) {
 	peer, _ := peerAddr(r)
-	p.warn.Warn().Str("peer", formatIP(peer, st.LogIP)).Msg("decide without a known token")
+	p.warn.Warn().Func(peerField(peer, st.LogIP)).Msg("decide without a known token")
 	w.Header()["Www-Authenticate"] = p.headers.bearer
 	w.WriteHeader(http.StatusUnauthorized)
 }
@@ -101,9 +103,7 @@ func (p *Public) unauthorized(w http.ResponseWriter, r *http.Request, st *State)
 // can be evaluated, else ReasonBadRequest.
 func decideRequest(w http.ResponseWriter, r *http.Request) (policy.Request, policy.Reason) {
 	var in DecideRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxDecideBody))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&in); err != nil {
+	if err := decodeBody(w, r, maxDecideBody, &in); err != nil {
 		return policy.Request{}, policy.ReasonBadRequest
 	}
 	ip, err := checkIP(in.IP)
@@ -112,7 +112,7 @@ func decideRequest(w http.ResponseWriter, r *http.Request) (policy.Request, poli
 	}
 	req := policy.Request{IP: ip, Header: make(http.Header, len(in.Headers))}
 	for k, v := range in.Headers {
-		req.Header.Set(k, v)
+		req.Header.Add(k, v) // x-a and X-A: two values, none replaced
 	}
 	return req, policy.ReasonRule
 }

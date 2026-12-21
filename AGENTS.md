@@ -248,7 +248,7 @@ gatekeeper has no database. What exists at runtime, and who writes it:
 - **Remote source state** (last good entries, ETag/Last-Modified, last success, errors):
   owned by that source's refresher goroutine; handed to the reloader as an immutable
   result over a channel.
-- **Cache files** (`<cache_dir>/lists/<sha256 of URL>.txt`): written only by the
+- **Cache files** (`<cache_dir>/lists/<sha256 of URL and headers>.txt`): written only by the
   refresher of that URL, to a temporary file, synced and renamed.
 - **GeoIP tables**: built by `geoip` when the reloader asks for it, from the file read
   into memory (never mapped: an updater rewriting it in place would crash the process);
@@ -298,6 +298,19 @@ gatekeeper is a **long-running** process.
 - Any failing step fails the whole reload: the old snapshot stays, the failure is logged
   once and counted (`gatekeeper_reloads_total{result="failure"}`,
   `gatekeeper_last_reload_successful` = 0).
+- A configuration that was read and not applied stays **rejected** until one is: list and
+  GeoIP changes are still applied to the running configuration (first, when it is
+  already rejected, as the disk may wait for a dead URL), the gauge stays 0 and
+  `/debug/state` keeps its error. Any file change while rejected tries the configuration
+  on disk again, and the files only it names are watched as well, so a list or GeoIP file
+  that arrives or is repaired later applies it, as do a missing template or source path
+  (`config.Load` returns the Config with its error, only to name those files). A missing
+  path is seen when at most its own directory is missing too. One
+  rejected because a URL list had no data is also tried again after 1 min, doubling up
+  to 1 h. Watches are set before a configuration is applied, so an edit made meanwhile is
+  not lost.
+- `POST /reload` has no write deadline (a new URL source may take longer than
+  `server.write_timeout`; the fetch timeouts bound it); during shutdown it fails.
 - A refresher whose fetch fails keeps its last good entries and retries after 1 min,
   doubling up to its `refresh` interval; it triggers no reload.
 
@@ -311,6 +324,8 @@ gatekeeper is a **long-running** process.
   runtime (`restart: unless-stopped`) restarts it. No in-process restart.
 - Ordinary failures (a fetch, a broken file, an invalid edit) never stop the process:
   they are logged, counted, and the last good state keeps serving.
+
+- A signal during startup cancels the list fetches; the process exits 0.
 
 ### Rules (MUST)
 - Every goroutine has an owner that starts it and waits for it to end (`App.Run` uses an
@@ -331,6 +346,8 @@ gatekeeper is a **long-running** process.
   `server`, `admin`, `log`, `cache_dir`, `trusted_proxies`, `request`, `response`,
   `geoip`, `sources`, `lists`, `policies`, `clients`. Source files: `lists`, `policies`
   and `clients` only.
+- A file holds one YAML document (a second one after `---` is refused, not ignored), and
+  an alias inside its own anchor is refused.
 - Decoding is strict: unknown keys and type errors name file, path and line, e.g.
   `policies/policies.yaml: policies.admin[0].allow.lisst: unknown key (line 14)`;
   validation errors name file and path. Durations are strings with a unit; sizes are
@@ -343,8 +360,10 @@ gatekeeper is a **long-running** process.
   (optional) names the header with the proxy's request ID.
 - `${VAR}` and `${VAR:-default}` in scalar values are expanded once at load time from the
   process environment; `$$` is a literal `$`. An unset variable without default is an
-  error with the field path. Secrets (admin token, list headers, API keys in header
-  matchers) come in this way, never written into committed files.
+  error with the field path, and so is a `${` without `}` or without a name. A default is
+  taken as written and may not contain `$`. Secrets
+  (admin token, list headers, API keys in header matchers) come in this way, never written
+  into committed files.
 - Relative paths (`sources`, list `file`, `geoip`, `cache_dir`, `log.file`) resolve
   against the directory of the file that contains them.
 - Validation returns all problems at once, with field paths: `trusted_proxies` not empty
@@ -428,7 +447,8 @@ gatekeeper is a **long-running** process.
 - Answer: `allow_status` with `{"allowed":true,"ref":"…"}` or `deny_status` with
   `{"allowed":false,"ref":"…"}` (`application/json`, `no-store`, `nosniff`); never a
   policy, rule or error text. The reference is the first value of `request.id_header`
-  of the decide request when it is a plain token, otherwise generated, on every answer.
+  of the decide request when it is a plain token, otherwise generated, on every answer
+  with a body (`allow_status: 204` has none).
 - Logged and counted like `/verify` (`endpoint="decide"`), the decision log line with
   `client`.
 
@@ -508,17 +528,22 @@ gatekeeper is a **long-running** process.
   a CIDR with host bits set (a typo, or a line cut while the file is written:
   `203.0.113.0/2`). A file may be empty; a URL response without entries
   fails.
-- Tables are built with `Insert`, then `Aggregate` merges overlapping and adjacent
+- Tables are built with `Insert`, then `AggregatePersist` merges overlapping and adjacent
   prefixes (same coverage, less memory: the example blocklist of 32 719 entries becomes
   22 494 prefixes); `list_entries` counts the aggregated prefixes.
 - URL fetch: HTTPS certificates are always verified; at most 3 redirects, never from HTTPS
   to HTTP, and a redirect to another host gets none of the source's `headers` (net/http
   drops only `Authorization` and `Cookie`); `If-None-Match`/`If-Modified-Since` from the
-  last success (304 = unchanged);
-  a body over `max_size` fails (after decompression). URLs are logged and labelled
+  last success (304 = unchanged, and so is a body with the same entries);
+  a body over `max_size` fails (after decompression). URLs are logged and labelled (path segments that look like keys, 20+ letters and digits
+  without a '.', show as `REDACTED`; sources that then look alike share one series)
   without userinfo and query; errors of the HTTP client are redacted the same way.
-- Cache: `<cache_dir>/lists/<sha256 of URL>.txt` plus `.json` with the validators
-  (directory 0700, files 0600), written to a temporary file, synced and renamed.
+- Cache: `<cache_dir>/lists/<sha256 of URL and headers>.txt` plus `.json` with the validators
+  (directory 0700, files 0600), written to a temporary file, synced and renamed. The
+  name includes a hash of the source's `headers` (none: the URL alone): sources with
+  other headers may get other content (so rotating a key while its server is down leaves
+  no cache to fall back to). A copy from before, named by the URL alone, is used until
+  one is stored under the new name, then removed.
 - Startup: a file must load; a URL that cannot be fetched uses its cache file; neither →
   startup fails. A cache file without entries counts as none (like an empty response).
   Runtime: section 6. A file source that had entries and now reads empty (an in-place
@@ -625,7 +650,7 @@ time.
 | `gatekeeper_build_info` | `version`, `commit`, `go_version` | always 1 |
 | `gatekeeper_start_time_seconds` | | process start (Unix time) |
 | `gatekeeper_uptime_seconds` | | seconds since start |
-| `gatekeeper_requests_total` | `endpoint`, `decision`, `reason`, `ip_version` | decisions; `endpoint` `verify`, `check` or `decide`, `ip_version` 4, 6 or `none` |
+| `gatekeeper_requests_total` | `endpoint`, `decision`, `reason`, `ip_version` | decisions; `endpoint` `verify` or `decide`, `ip_version` 4, 6 or `none` |
 | `gatekeeper_requests_by_country_total` | `country`, `decision` | only with a country source; `unknown` without data |
 | `gatekeeper_policy_requests_total` | `policy`, `decision` | decisions per policy |
 | `gatekeeper_rule_matches_total` | `policy`, `rule`, `action` | which rule decided |
@@ -639,7 +664,7 @@ time.
 | `gatekeeper_geoip_networks` | `database` | networks per database |
 | `gatekeeper_geoip_build_timestamp_seconds` | `database` | build date from the file's metadata |
 | `gatekeeper_reloads_total` | `trigger`, `result` | `config`, `list`, `geoip`, `manual` |
-| `gatekeeper_last_reload_successful` | | 1/0 |
+| `gatekeeper_last_reload_successful` | | 1/0; 0 while the configuration is rejected |
 | `gatekeeper_last_reload_success_timestamp_seconds` | | last applied snapshot |
 | `gatekeeper_restart_required` | | 1 when restart-only settings changed |
 
@@ -673,7 +698,10 @@ time.
   `--header K=V`, `--time` RFC 3339, default now) and prints
   the decision. Exit 0 allowed, 2 denied, 1 error.
 - `gatekeeper healthcheck`: GET `/health` of the admin listener (a wildcard address is
-  reached on loopback), exit 0 when it answers 200; the image's `HEALTHCHECK`.
+  reached on loopback), exit 0 when it answers 200; the image's `HEALTHCHECK`. It reads
+  only `admin.listen` of the main file (from the `admin` block alone when the file is no
+  YAML; the default address when that block is unusable), so a rejected configuration
+  does not make the running instance unhealthy.
 - `gatekeeper token`: prints a new client token (`crypto/rand.Text`, 128 bits) and its
   SHA-256 for `clients.<name>.token`; needs no configuration.
 - `gatekeeper version` (also `--version`, `-v`): build info.

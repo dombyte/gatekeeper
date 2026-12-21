@@ -1,6 +1,9 @@
 package api
 
 import (
+	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -61,4 +64,27 @@ func parseForwarded(s string) (netip.Addr, bool) {
 		return netip.Addr{}, false
 	}
 	return addr.Unmap(), true
+}
+
+// errTrailing is returned for a body with data after its JSON object.
+var errTrailing = errors.New("data after the JSON object")
+
+// decodeBody reads the body of r into v: one JSON object of at most limit bytes, without
+// unknown fields and with nothing but space after it.
+func decodeBody(w http.ResponseWriter, r *http.Request, limit int64, v any) error {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	_, err := dec.Token()
+	var tooLarge *http.MaxBytesError
+	switch {
+	case errors.Is(err, io.EOF):
+		return nil
+	case errors.As(err, &tooLarge):
+		return err
+	default:
+		return errTrailing
+	}
 }

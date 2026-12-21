@@ -86,14 +86,14 @@ func Check(ctx context.Context, opts Options, in *api.CheckRequest) (api.CheckRe
 	if err != nil {
 		return api.CheckResponse{}, err
 	}
+	req, err := api.CheckRequestFor(in) // before build: it may fetch lists
+	if err != nil {
+		return api.CheckResponse{}, err
+	}
 	r, err := build(ctx, cfg, iplist.Settings{
 		CacheDir: cfg.CacheDir, ReadOnlyCache: true,
 		NoRefresh: true,
 	}, true)
-	if err != nil {
-		return api.CheckResponse{}, err
-	}
-	req, err := api.CheckRequestFor(in)
 	if err != nil {
 		return api.CheckResponse{}, err
 	}
@@ -120,7 +120,7 @@ func build(ctx context.Context, cfg *config.Config, s iplist.Settings, urls bool
 		return nil, err
 	}
 	var loader geoip.Loader
-	geo, _, err := loader.Load(geoPaths(cfg))
+	geo, err := loader.Load(geoPaths(cfg))
 	if err != nil {
 		return nil, err
 	}
@@ -151,11 +151,7 @@ func healthURL(listen string) (string, error) {
 // Healthcheck asks the admin listener of the configuration for /health (for the
 // container's HEALTHCHECK, which has no shell or curl).
 func Healthcheck(ctx context.Context, opts Options) error {
-	cfg, err := config.Load(opts.ConfigPath, opts.Getenv)
-	if err != nil {
-		return err
-	}
-	url, err := healthURL(cfg.Admin.Listen)
+	url, err := healthURL(config.AdminListen(opts.ConfigPath, opts.Getenv))
 	if err != nil {
 		return err
 	}

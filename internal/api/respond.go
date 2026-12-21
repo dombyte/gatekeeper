@@ -82,8 +82,8 @@ func health(stopping *atomic.Bool) http.HandlerFunc {
 	}
 }
 
-// logPanic logs a recovered panic with the request and the stack.
-func logPanic(log zerolog.Logger, r *http.Request, v any) {
-	log.Error().Str("method", r.Method).Str("path", r.URL.Path).
+// logPanic logs a recovered panic with the request, its reference and the stack.
+func logPanic(log zerolog.Logger, r *http.Request, v any, ref requestRef) {
+	ref.addTo(log.Error()).Str("method", r.Method).Str("path", r.URL.Path).
 		Str("panic", fmt.Sprint(v)).Bytes("stack", debug.Stack()).Msg("panic recovered")
 }

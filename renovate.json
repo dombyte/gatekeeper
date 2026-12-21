@@ -20,6 +20,9 @@
     "renovate"
   ],
   "ignoreUnstable": true,
+  "ignorePaths": [
+    "**/node_modules/**"
+  ],
   "timezone": "Europe/Berlin",
   "minimumReleaseAge": "3 days",
   "automergeType": "pr",

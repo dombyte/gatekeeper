@@ -240,15 +240,15 @@ func TestRegistry_EmptyCacheIsNoCache(t *testing.T) {
 	t.Cleanup(srv.Close)
 	cacheDir := t.TempDir()
 	c := &cache{dir: cacheDir}
-	require.NoError(t, c.store(srv.URL, nil, cacheMeta{}))
-	_, _, err := c.load(srv.URL, 1<<20)
+	require.NoError(t, c.store(srv.URL, "", nil, cacheMeta{}))
+	_, _, err := c.load(srv.URL, "", 1<<20)
 	require.ErrorIs(t, err, ErrEmptyList)
 
 	r := newRegistry(t, srv.Client(), nil, Settings{CacheDir: cacheDir, NoRefresh: true})
 	_, err = r.Build(context.Background(), []ListSpec{{Name: "x", Sources: []SourceSpec{{
 		URL: srv.URL, MaxSize: 1 << 20, Refresh: time.Hour, Timeout: time.Second,
 	}}}})
-	require.ErrorIs(t, err, errNoData)
+	require.ErrorIs(t, err, ErrNoData)
 }
 
 func TestRegistry_URLFailures(t *testing.T) {
@@ -277,7 +277,7 @@ func TestRegistry_URLFailures(t *testing.T) {
 			_, err := r.Build(context.Background(), []ListSpec{{Name: "x", Sources: []SourceSpec{{
 				URL: srv.URL, MaxSize: tt.max, Refresh: time.Hour, Timeout: time.Second,
 			}}}})
-			require.ErrorIs(t, err, errNoData)
+			require.ErrorIs(t, err, ErrNoData)
 			assert.ErrorContains(t, err, tt.want)
 		})
 	}

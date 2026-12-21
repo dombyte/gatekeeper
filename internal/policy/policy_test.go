@@ -43,7 +43,7 @@ func (g *fakeGeo) Continent(ip netip.Addr) (uint8, bool) {
 	}
 	return util.PackContinent(c)
 }
-func (g *fakeGeo) HasCountry() bool { return g.countries != nil }
+
 func (g *fakeGeo) Location(ip netip.Addr) (uint32, bool) {
 	id, ok := g.locations[ip]
 	return id, ok

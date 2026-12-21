@@ -72,6 +72,11 @@ policies:
 func BenchmarkEvaluate(b *testing.B) {
 	snap := benchSnapshot(b)
 	token := http.Header{"X-Token": {"secret-token-value"}}
+	// A browser behind a proxy sends about 20 headers; header matchers walk them all.
+	many := http.Header{}
+	for i := range 20 {
+		many.Set(fmt.Sprintf("X-Forwarded-Extra-%d", i), "value")
+	}
 	cases := map[string]struct {
 		route string
 		req   *Request
@@ -80,6 +85,8 @@ func BenchmarkEvaluate(b *testing.B) {
 		"through policy": {"r41", &Request{IP: ipOther, Header: token}},
 		"default deny":   {"r10", &Request{IP: ipOther}},
 		"unknown policy": {"nowhere", &Request{IP: ipOther}},
+		// No X-Token among them: the matcher has to look at every name.
+		"20 headers": {"r41", &Request{IP: ipOther, Header: many}},
 		// contains, asn_org, continent and time (real clock); allowed at any time.
 		"new matchers": {"new-matchers", &Request{
 			IP: ipRU, Header: http.Header{"User-Agent": {"Mozilla/5.0"}},

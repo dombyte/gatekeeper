@@ -36,6 +36,10 @@ const (
 	ShutdownTimeout = 15 * time.Second
 	// debounce is the quiet time after file changes before a reload.
 	debounce = 500 * time.Millisecond
+	// retryBase and retryMax bound the doubling wait before a configuration rejected for
+	// a URL list without data is tried again.
+	retryBase = time.Minute
+	retryMax  = time.Hour
 )
 
 // Options configure the application.
@@ -62,12 +66,18 @@ type App struct {
 	lists    *iplist.Registry
 	geo      geoip.Loader
 	watcher  *watch.Watcher
-	state    atomic.Pointer[api.State]
-	debug    atomic.Pointer[debugState]
-	stopping atomic.Bool
-	public   *http.Server
-	admin    *http.Server
-	requests chan reloadRequest
+	rejected error         // why the configuration on disk is not applied; reloader only
+	pending  []watch.Path  // files only the rejected configuration has; reloader only
+	stopped  chan struct{} // closed when the reloader ended
+	// retry fires when a rejected configuration is tried again; reloader only.
+	retry      <-chan time.Time
+	retryDelay time.Duration
+	state      atomic.Pointer[api.State]
+	debug      atomic.Pointer[debugState]
+	stopping   atomic.Bool
+	public     *http.Server
+	admin      *http.Server
+	requests   chan reloadRequest
 }
 
 // reloadRequest asks the reloader for a manual reload.
@@ -77,8 +87,8 @@ type reloadRequest struct {
 
 // New loads the configuration and creates every component; nothing listens yet. Any
 // error (configuration, a list without data, a GeoIP file) is returned before a port is
-// opened.
-func New(opts Options) (*App, error) {
+// opened. ctx bounds the fetches of URL lists.
+func New(ctx context.Context, opts Options) (*App, error) {
 	cfg, err := config.Load(opts.ConfigPath, opts.Getenv)
 	if err != nil {
 		return nil, err
@@ -90,12 +100,15 @@ func New(opts Options) (*App, error) {
 	a := &App{
 		opts: opts, running: cfg, log: log, closeLog: closeLog,
 		clock: util.NewRealClock(), requests: make(chan reloadRequest),
+		stopped: make(chan struct{}),
 	}
 	if err := a.create(); err != nil {
 		a.close()
 		return nil, err
 	}
-	if err := a.apply(context.Background(), "startup", cfg); err != nil {
+	// Watch before loading, so an edit made while the lists are fetched is not lost.
+	a.watcher.Set(watchPaths(cfg))
+	if err := a.apply(ctx, "startup", cfg); err != nil {
 		a.close()
 		return nil, err
 	}
@@ -216,8 +229,14 @@ func (a *App) shutdown() error {
 	return errors.Join(a.public.Shutdown(ctx), a.admin.Shutdown(ctx))
 }
 
-// close stops the list refreshers and closes the log file.
+// close stops the list refreshers, releases the watcher (also when Run never started
+// it) and closes the log file.
 func (a *App) close() {
+	if a.watcher != nil {
+		if err := a.watcher.Close(); err != nil {
+			a.log.Error().Err(err).Msg("closing the file watcher failed")
+		}
+	}
 	if a.lists != nil {
 		a.lists.Close()
 	}

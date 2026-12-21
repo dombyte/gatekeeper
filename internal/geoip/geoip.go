@@ -35,15 +35,15 @@ var (
 // Info describes a loaded database.
 type Info struct {
 	// Kind is KindCountry, KindCity or KindASN.
-	Kind string
+	Kind string `json:"kind"`
 	// Path is the file.
-	Path string
+	Path string `json:"path"`
 	// DatabaseType is the type from the file's metadata, e.g. GeoLite2-City.
-	DatabaseType string
+	DatabaseType string `json:"database_type"`
 	// BuildTime is the build date from the file's metadata.
-	BuildTime time.Time
+	BuildTime time.Time `json:"build_time"`
 	// Networks is the number of networks in the table.
-	Networks int
+	Networks int `json:"networks"`
 }
 
 // Location is one distinct place of a City database.
@@ -481,16 +481,4 @@ func (d *Data) Infos() []Info {
 		out = append(out, d.asn.info)
 	}
 	return out
-}
-
-// fileID identifies a file version for change detection.
-type fileID struct {
-	info os.FileInfo
-}
-
-// same reports whether the file at path is still the version recorded in f.
-func (f fileID) same(path string) bool {
-	now, err := os.Stat(path)
-	return err == nil && os.SameFile(f.info, now) && now.Size() == f.info.Size() &&
-		now.ModTime().Equal(f.info.ModTime())
 }

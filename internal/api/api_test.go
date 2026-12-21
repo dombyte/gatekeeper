@@ -33,7 +33,6 @@ import (
 type noGeo struct{}
 
 func (noGeo) Country(netip.Addr) (uint16, bool)            { return 0, false }
-func (noGeo) HasCountry() bool                             { return false }
 func (noGeo) Location(netip.Addr) (uint32, bool)           { return 0, false }
 func (noGeo) LocationCount() int                           { return 0 }
 func (noGeo) LocationInfo(uint32) (uint16, string, string) { return 0, "", "" }
@@ -75,6 +74,7 @@ policies:
   open: [{name: all, allow: always}]
   office: [{name: day, allow: {time: {hours: ["08:00-18:00"]}}}]
   nodebug: [{name: debug, deny: {header: {X-Debug: present}}}, {name: rest, allow: always}]
+  role: [{name: guest, deny: {header: {X-Role: {equals: guest}}}}, {name: rest, allow: always}]
 `
 
 func testState(t testing.TB, rec api.Recorder) *api.State {
@@ -407,17 +407,40 @@ func TestAdmin_Check(t *testing.T) {
 		w.Body.String())
 	for body, want := range map[string]string{
 		`{"policy":"admin","ip":"192.0.2.5","time":"tomorrow"}`: "time: not an RFC 3339",
-		`{"ip":"192.0.2.5"}`:                             "policy: required",
-		`{"policy":"admin","ip":"x"}`:                    "ip: not an IP address",
-		`{"policy":"admin","ip":"fe80::1%eth0"}`:         "ip: not an IP address",
-		`{"policy":"admin","ip":"192.0.2.5","path":"/"}`: "unknown field",
-		`{` + strings.Repeat(" ", 70<<10):                "too large",
+		`{"ip":"192.0.2.5"}`:                                                "policy: required",
+		`{"policy":"admin","ip":"x"}`:                                       "ip: not an IP address",
+		`{"policy":"admin","ip":"fe80::1%eth0"}`:                            "ip: not an IP address",
+		`{"policy":"admin","ip":"192.0.2.5","path":"/"}`:                    "unknown field",
+		`{"policy":"admin","ip":"192.0.2.5"}{}`:                             "data after the JSON object",
+		`{` + strings.Repeat(" ", 70<<10):                                   "too large",
+		`{"policy":"admin","ip":"192.0.2.5"}` + strings.Repeat(" ", 70<<10): "too large",
 	} {
 		w := adminDo(a, http.MethodPost, "/check", "", body)
 		assert.Equal(t, http.StatusBadRequest, w.Code, body[:min(len(body), 30)])
 		assert.Contains(t, w.Body.String(), want)
 	}
 	assert.Equal(t, http.StatusMethodNotAllowed, adminDo(a, http.MethodGet, "/check", "", "").Code)
+}
+
+// deadlines records the write deadline a handler sets.
+type deadlines struct {
+	*httptest.ResponseRecorder
+	write []time.Time
+}
+
+func (d *deadlines) SetWriteDeadline(t time.Time) error {
+	d.write = append(d.write, t)
+	return nil
+}
+
+// server.write_timeout must not cut off the result of a long reload.
+func TestAdmin_ReloadLiftsWriteDeadline(t *testing.T) {
+	t.Parallel()
+	a := newAdminHandler(t, "", nil)
+	w := &deadlines{ResponseRecorder: httptest.NewRecorder()}
+	a.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "http://localhost/reload", http.NoBody))
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, []time.Time{{}}, w.write)
 }
 
 func TestAdmin_StateAndReload(t *testing.T) {

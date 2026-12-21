@@ -3,6 +3,7 @@ package policy
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -186,11 +187,7 @@ func (c *compiler) parts(cond *config.Condition) ([]*node, error) {
 
 // headerParts compiles one node per header.
 func (c *compiler) headerParts(cond *config.Condition) ([]*node, error) {
-	names := make([]string, 0, len(cond.Header))
-	for name := range cond.Header {
-		names = append(names, name)
-	}
-	slices.Sort(names)
+	names := slices.Sorted(maps.Keys(cond.Header))
 	out := make([]*node, 0, len(names))
 	for _, name := range names {
 		n, err := headerNode(http.CanonicalHeaderKey(name), cond.Header[name])
@@ -213,8 +210,8 @@ func headerNode(name string, h config.HeaderMatch) (*node, error) {
 		n.mode = headerAbsent
 		return n, nil
 	case h.Regex != "":
-		res, err := compileRegexes([]string{h.Regex})
-		n.mode, n.regexes = headerRegex, res
+		re, err := regexp.Compile(h.Regex)
+		n.mode, n.regex = headerRegex, re
 		return n, err
 	}
 	for _, m := range []struct {
@@ -288,19 +285,6 @@ func (c *compiler) logicParts(cond *config.Condition) ([]*node, error) {
 			return nil, err
 		}
 		out = append(out, &node{kind: kindNot, children: []*node{ch}})
-	}
-	return out, nil
-}
-
-// compileRegexes compiles RE2 expressions.
-func compileRegexes(exprs []string) ([]*regexp.Regexp, error) {
-	out := make([]*regexp.Regexp, 0, len(exprs))
-	for _, e := range exprs {
-		re, err := regexp.Compile(e)
-		if err != nil {
-			return nil, fmt.Errorf("regex %q: %w", e, err)
-		}
-		out = append(out, re)
 	}
 	return out, nil
 }

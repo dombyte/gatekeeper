@@ -31,7 +31,8 @@ func isContinent(s string) bool {
 
 // isCountry reports whether s is two uppercase letters.
 func isCountry(s string) bool {
-	return len(s) == 2 && isUpper(s[0]) && isUpper(s[1])
+	_, ok := util.PackCountry(s)
+	return ok
 }
 
 // isRegion reports whether s is an ISO 3166-2 code: country, '-', 1 to 3 uppercase

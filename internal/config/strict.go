@@ -1,8 +1,10 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"reflect"
 	"strconv"
@@ -27,14 +29,73 @@ func readNode(path string) (*yaml.Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil {
+	n, err := parseDocument(data)
+	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	return n, nil
+}
+
+var (
+	errDocuments = errors.New("a second YAML document (after ---) is not read: remove it")
+	errCycle     = errors.New("a YAML alias refers to itself")
+)
+
+// parseDocument returns the top-level node of the one document in data. Further
+// documents would be ignored and an alias inside its own anchor never ends when
+// followed, so both are refused.
+func parseDocument(data []byte) (*yaml.Node, error) {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	var doc yaml.Node
+	if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
+		return nil, ErrEmpty
+	} else if err != nil {
+		return nil, err
+	}
+	if err := endOfStream(dec); err != nil {
+		return nil, err
+	}
 	if len(doc.Content) == 0 {
-		return nil, fmt.Errorf("%s: %w", path, ErrEmpty)
+		return nil, ErrEmpty
+	}
+	if cyclic(doc.Content[0], map[*yaml.Node]bool{}) {
+		return nil, errCycle
 	}
 	return doc.Content[0], nil
+}
+
+// endOfStream accepts only empty documents (a trailing ---) after the first one.
+func endOfStream(dec *yaml.Decoder) error {
+	for {
+		var next yaml.Node
+		if err := dec.Decode(&next); errors.Is(err, io.EOF) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if len(next.Content) > 0 && next.Content[0].ShortTag() != "!!null" {
+			return errDocuments
+		}
+	}
+}
+
+// cyclic reports whether n reaches itself through aliases. done holds false for the
+// nodes on the current path and true for the finished ones.
+func cyclic(n *yaml.Node, done map[*yaml.Node]bool) bool {
+	if finished, seen := done[n]; seen {
+		return !finished
+	}
+	done[n] = false
+	if n.Alias != nil && cyclic(n.Alias, done) {
+		return true
+	}
+	for _, c := range n.Content {
+		if cyclic(c, done) {
+			return true
+		}
+	}
+	done[n] = true
+	return false
 }
 
 // decodeStrict checks n for unknown keys against out's type, expands ${VAR} references
@@ -297,6 +358,11 @@ func expandNode(n *yaml.Node, getenv func(string) string, path string) []error {
 
 // expandScalar expands the value of the scalar node n (see expandNode).
 func expandScalar(n *yaml.Node, getenv func(string) string, path string) []error {
+	if badReference(n.Value) {
+		return []error{&FieldError{Path: path, Problem: fmt.Sprintf(
+			"malformed ${ (line %d): use ${VAR} or ${VAR:-default without $}, or $$ for a $",
+			n.Line)}}
+	}
 	v, missing := expand(n.Value, getenv)
 	errs := make([]error, 0, len(missing))
 	for _, name := range missing {
@@ -319,6 +385,22 @@ func expandScalar(n *yaml.Node, getenv func(string) string, path string) []error
 		}
 	}
 	return errs
+}
+
+// badReference reports a "${" that would not expand as it reads. os.Expand silently drops
+// an unclosed or empty one ("${TOKEN" → "TOKEN") and ends a reference at the first "}",
+// and a default is taken as written, so no "$" may be in it ("${A:-${B}}").
+func badReference(s string) bool {
+	const escaped = "\x00" // stands for "$$"; YAML text cannot hold it unescaped
+	parts := strings.Split(strings.ReplaceAll(s, "$$", escaped), "${")
+	for _, p := range parts[1:] {
+		body, _, closed := strings.Cut(p, "}")
+		if !closed || body == "" || strings.HasPrefix(body, ":-") ||
+			strings.ContainsAny(body, "$"+escaped) {
+			return true
+		}
+	}
+	return false
 }
 
 // isNullToken reports whether s is a YAML scalar that resolves to null.

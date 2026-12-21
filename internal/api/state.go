@@ -17,7 +17,6 @@ import (
 // Endpoints as recorded in metrics and logs.
 const (
 	EndpointVerify = "verify"
-	EndpointCheck  = "check"
 	EndpointDecide = "decide"
 )
 

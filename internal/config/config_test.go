@@ -384,6 +384,25 @@ func TestLoad_ExpandedNullStaysString(t *testing.T) {
 	assert.ErrorContains(t, err, "cidr")
 }
 
+// os.Expand drops a "${" without "}" silently: "${TOKEN" would be the token "TOKEN".
+func TestLoad_UnfinishedReference(t *testing.T) {
+	t.Parallel()
+	for _, value := range []string{
+		"${TOKEN", "${}", "a-${", "$$${TOKEN", "${:-x}",
+		// A default is taken as it is written: nothing in it is expanded or unescaped.
+		"${TOKEN:-${OTHER}}", "${U:-x$$y}", "${U:-$TOKEN}",
+	} {
+		_, err := load(t, map[string]string{"config.yaml": minimal +
+			"admin: {token: \"" + value + "\"}\npolicies: {r: [{allow: always}]}\n"},
+			map[string]string{"TOKEN": "s"})
+		require.ErrorContains(t, err, "admin.token: malformed ${", value)
+	}
+	cfg, err := load(t, map[string]string{"config.yaml": minimal +
+		"admin: {token: \"$${x\"}\npolicies: {r: [{allow: always}]}\n"}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "${x", cfg.Admin.Token)
+}
+
 func TestLoad_RouteAndListErrors(t *testing.T) {
 	t.Parallel()
 	tests := map[string]struct {

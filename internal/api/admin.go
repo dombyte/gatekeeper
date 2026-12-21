@@ -64,7 +64,7 @@ func NewAdmin(d AdminDeps, token string, stopping *atomic.Bool) (*Admin, error) 
 func (a *Admin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		if v := recover(); v != nil {
-			logPanic(a.d.Log, r, v)
+			logPanic(a.d.Log, r, v, requestRef{})
 			writeJSON(w, http.StatusInternalServerError, errorBody{"internal error"})
 		}
 	}()
@@ -133,9 +133,7 @@ type CheckResponse struct {
 // check evaluates a request given as JSON, like /verify/{policy} but without peer check.
 func (a *Admin) check(w http.ResponseWriter, r *http.Request) {
 	var in CheckRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxCheckBody))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&in); err != nil {
+	if err := decodeBody(w, r, maxCheckBody, &in); err != nil {
 		writeJSON(w, http.StatusBadRequest, errorBody{"invalid body: " + err.Error()})
 		return
 	}
@@ -186,7 +184,7 @@ func CheckRequestFor(in *CheckRequest) (*policy.Request, error) {
 		}
 	}
 	for k, v := range in.Headers {
-		req.Header.Set(k, v)
+		req.Header.Add(k, v) // x-a and X-A: two values, none replaced
 	}
 	return req, nil
 }
@@ -208,6 +206,10 @@ func (a *Admin) debugState(w http.ResponseWriter, _ *http.Request) {
 
 // reload runs the reload pipeline and reports its result.
 func (a *Admin) reload(w http.ResponseWriter, r *http.Request) {
+	// A reload may fetch new URL lists for longer than server.write_timeout, and the
+	// answer is its result: the fetch timeouts bound it instead.
+	// A writer without deadlines (tests) has none to lift.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{}) //nolint:errcheck // see above
 	if err := a.d.Reloader.Reload(r.Context()); err != nil {
 		writeJSON(w, http.StatusInternalServerError, errorBody{err.Error()})
 		return

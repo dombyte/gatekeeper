@@ -115,7 +115,6 @@ type Rule struct {
 type GeoLookup interface {
 	Country(ip netip.Addr) (uint16, bool)
 	Continent(ip netip.Addr) (uint8, bool)
-	HasCountry() bool
 	Location(ip netip.Addr) (uint32, bool)
 	LocationCount() int
 	LocationInfo(id uint32) (country uint16, region, city string)

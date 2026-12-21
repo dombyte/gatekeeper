@@ -24,7 +24,6 @@ import (
 type noGeo struct{}
 
 func (noGeo) Country(netip.Addr) (uint16, bool)            { return 0, false }
-func (noGeo) HasCountry() bool                             { return false }
 func (noGeo) Location(netip.Addr) (uint32, bool)           { return 0, false }
 func (noGeo) LocationCount() int                           { return 0 }
 func (noGeo) LocationInfo(uint32) (uint16, string, string) { return 0, "", "" }
@@ -74,13 +73,13 @@ func TestRecorder(t *testing.T) {
 	d := s.Evaluate("b", &policy.Request{IP: v6})
 	d.Country = de
 	r.Decision("verify", d, v6, time.Millisecond)
-	r.Decision("check", policy.Decision{Reason: policy.ReasonUntrustedPeer}, netip.Addr{}, 0)
+	r.Decision("verify", policy.Decision{Reason: policy.ReasonUntrustedPeer}, netip.Addr{}, 0)
 	r.Decision("decide", policy.Decision{Reason: policy.ReasonBadRequest}, netip.Addr{}, 0)
 
 	req := m.requestVec.WithLabelValues
 	assert.InDelta(t, 1, testutil.ToFloat64(req("verify", "allow", "rule", "4")), 0)
 	assert.InDelta(t, 1, testutil.ToFloat64(req("verify", "deny", "rule", "6")), 0)
-	assert.InDelta(t, 1, testutil.ToFloat64(req("check", "deny", "untrusted_peer", "none")), 0)
+	assert.InDelta(t, 1, testutil.ToFloat64(req("verify", "deny", "untrusted_peer", "none")), 0)
 	assert.InDelta(t, 1, testutil.ToFloat64(req("decide", "deny", "bad_request", "none")), 0)
 	assert.InDelta(t, 1, testutil.ToFloat64(m.policyVec.WithLabelValues("a", "allow")), 0)
 	assert.InDelta(t, 1, testutil.ToFloat64(m.ruleVec.WithLabelValues("b", "#1", "deny")), 0)
@@ -95,13 +94,12 @@ func TestRecorder(t *testing.T) {
 		"gatekeeper_uptime_seconds 90",
 		`gatekeeper_requests_total{decision="allow",endpoint="verify",ip_version="4",reason="rule"} 1`,
 		`gatekeeper_rule_matches_total{action="allow",policy="a",rule="ok"} 1`,
-		`gatekeeper_request_duration_seconds_count{endpoint="verify"} 2`,
+		`gatekeeper_request_duration_seconds_count{endpoint="verify"} 3`,
 		"go_goroutines",
 	} {
 		assert.Contains(t, out, want)
 	}
 	assert.NotContains(t, out, `country="AT"`, "only seen countries appear")
-	assert.NotContains(t, out, `reason="untrusted_peer",endpoint="verify"`)
 	assert.Equal(t, 4, strings.Count(out, "gatekeeper_requests_total{"), "only used series")
 }
 
@@ -192,4 +190,18 @@ func BenchmarkDecision(b *testing.B) {
 	for b.Loop() {
 		r.Decision("verify", d, ip, time.Microsecond)
 	}
+}
+
+// Two sources that look alike after redaction (URLs differing in the query) must not
+// break the whole /metrics page.
+func TestState_SameSourceLocation(t *testing.T) {
+	t.Parallel()
+	m, _ := newMetrics(t)
+	m.SetState(State{Lists: []ListState{{Name: "l", Sources: []SourceState{
+		{Location: "https://h/p", Up: true, Errors: 1},
+		{Location: "https://h/p", Up: false, Errors: 2},
+	}}}})
+	out := scrape(t, m)
+	assert.Contains(t, out, `gatekeeper_list_source_up{list="l",source="https://h/p"} 0`)
+	assert.Contains(t, out, `gatekeeper_list_source_errors_total{list="l",source="https://h/p"} 3`)
 }

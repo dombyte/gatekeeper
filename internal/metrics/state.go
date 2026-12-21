@@ -88,7 +88,7 @@ func (c *stateCollector) Collect(ch chan<- prometheus.Metric) {
 	for _, l := range s.Lists {
 		emit(d["entries"], prometheus.GaugeValue, float64(l.Entries4), l.Name, "ipv4")
 		emit(d["entries"], prometheus.GaugeValue, float64(l.Entries6), l.Name, "ipv6")
-		for _, src := range l.Sources {
+		for _, src := range byLocation(l.Sources) {
 			emit(d["up"], prometheus.GaugeValue, boolValue(src.Up), l.Name, src.Location)
 			emit(d["errors"], prometheus.CounterValue, float64(src.Errors), l.Name, src.Location)
 			if !src.LastSuccess.IsZero() {
@@ -101,6 +101,27 @@ func (c *stateCollector) Collect(ch chan<- prometheus.Metric) {
 		emit(d["networks"], prometheus.GaugeValue, float64(g.Networks), g.Database)
 		emit(d["geo_build"], prometheus.GaugeValue, unixSeconds(g.BuildTime), g.Database)
 	}
+}
+
+// byLocation merges sources with the same location (URLs that differ only in what is
+// redacted): a label set may appear once, or the whole scrape fails.
+func byLocation(sources []SourceState) []SourceState {
+	out := make([]SourceState, 0, len(sources))
+	at := map[string]int{}
+	for _, s := range sources {
+		i, ok := at[s.Location]
+		if !ok {
+			at[s.Location] = len(out)
+			out = append(out, s)
+			continue
+		}
+		out[i].Up = out[i].Up && s.Up
+		out[i].Errors += s.Errors
+		if s.LastSuccess.Before(out[i].LastSuccess) {
+			out[i].LastSuccess = s.LastSuccess // the older one is the stale one
+		}
+	}
+	return out
 }
 
 func boolValue(b bool) float64 {

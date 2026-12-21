@@ -74,8 +74,9 @@ func NewPublic(d PublicDeps, stopping *atomic.Bool) (*Public, error) {
 // The endpoints are matched directly: a ServeMux allocates per request. A panic is
 // answered with a deny.
 func (p *Public) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	defer p.recoverDeny(w, r)
-	switch endpoint, name := publicEndpoint(r); endpoint {
+	endpoint, name := publicEndpoint(r)
+	defer p.recoverDeny(w, r, endpoint)
+	switch endpoint {
 	case EndpointVerify:
 		p.verify(w, r, name)
 	case endpointDenied:
@@ -175,7 +176,7 @@ func (p *Public) denied(w http.ResponseWriter, r *http.Request, name string) {
 func (p *Public) request(r *http.Request, st *State) (policy.Request, policy.Reason) {
 	peer, ok := peerAddr(r)
 	if !ok || !st.TrustedProxies.Contains(peer) {
-		p.warn.Warn().Str("peer", formatIP(peer, st.LogIP)).Msg("request from an untrusted peer")
+		p.warn.Warn().Func(peerField(peer, st.LogIP)).Msg("request from an untrusted peer")
 		return policy.Request{IP: peer}, policy.ReasonUntrustedPeer
 	}
 	req := policy.Request{Header: r.Header}
@@ -213,15 +214,27 @@ func (p *Public) respond(w http.ResponseWriter, r *http.Request, st *State, allo
 	p.pages.Put(bp)
 }
 
-// recoverDeny answers a panic with a deny and logs it with the stack.
-func (p *Public) recoverDeny(w http.ResponseWriter, r *http.Request) {
+// recoverDeny answers a panic on endpoint with a deny, logs it with the stack and counts
+// it when the endpoint decides.
+func (p *Public) recoverDeny(w http.ResponseWriter, r *http.Request, endpoint string) {
 	v := recover()
 	if v == nil {
 		return
 	}
-	logPanic(p.d.Log, r, v)
 	st := p.d.State.Current()
-	p.respond(w, r, st, false, &denial{})
-	st.Recorder.Decision(EndpointVerify, policy.Decision{Reason: policy.ReasonInternalError},
-		netip.Addr{}, 0)
+	var ref requestRef
+	ref.read(r.Header, st.IDHeader)
+	if endpoint == EndpointDecide {
+		ref.generate()
+	}
+	logPanic(p.d.Log, r, v, ref)
+	if endpoint == EndpointDecide {
+		p.writeDecision(w, st, false, &ref)
+	} else {
+		p.respond(w, r, st, false, &denial{})
+	}
+	if endpoint == EndpointVerify || endpoint == EndpointDecide {
+		st.Recorder.Decision(endpoint, policy.Decision{Reason: policy.ReasonInternalError},
+			netip.Addr{}, 0)
+	}
 }
