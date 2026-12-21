@@ -406,7 +406,8 @@ Authorization: Bearer <token>
 ```
 
 The policy decides exactly as on `/verify`, without the `trusted_proxies` check: the
-token identifies the caller. Treat everything but `allow_status` as a deny: a broken
+token identifies the caller. Treat everything but `allow_status` as a deny (with
+`allow_status: 204` an allow has no body, as HTTP allows none): a broken
 body, an address that does not parse and a policy the client may not ask for are
 answered with `deny_status`. The answer names no policy or rule; `ref` is in the
 decision log line (with `client`), or the caller's request ID when it sends

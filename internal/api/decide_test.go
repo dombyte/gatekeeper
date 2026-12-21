@@ -78,6 +78,10 @@ func TestDecide(t *testing.T) {
 			403, policy.ReasonBadRequest, "",
 		},
 		{"no ip", "/decide/admin", `{}`, 403, policy.ReasonBadRequest, ""},
+		{
+			"junk after json", "/decide/admin", `{"ip":"192.0.2.5"}x`,
+			403, policy.ReasonBadRequest, "",
+		},
 		{"bad ip", "/decide/admin", `{"ip":"nope"}`, 403, policy.ReasonBadRequest, ""},
 		{"zone", "/decide/admin", `{"ip":"fe80::1%eth0"}`, 403, policy.ReasonBadRequest, ""},
 		{"too large", "/decide/admin", `{"ip":"192.0.2.5","headers":{"a":"` +

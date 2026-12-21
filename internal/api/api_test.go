@@ -407,11 +407,13 @@ func TestAdmin_Check(t *testing.T) {
 		w.Body.String())
 	for body, want := range map[string]string{
 		`{"policy":"admin","ip":"192.0.2.5","time":"tomorrow"}`: "time: not an RFC 3339",
-		`{"ip":"192.0.2.5"}`:                             "policy: required",
-		`{"policy":"admin","ip":"x"}`:                    "ip: not an IP address",
-		`{"policy":"admin","ip":"fe80::1%eth0"}`:         "ip: not an IP address",
-		`{"policy":"admin","ip":"192.0.2.5","path":"/"}`: "unknown field",
-		`{` + strings.Repeat(" ", 70<<10):                "too large",
+		`{"ip":"192.0.2.5"}`:                                                "policy: required",
+		`{"policy":"admin","ip":"x"}`:                                       "ip: not an IP address",
+		`{"policy":"admin","ip":"fe80::1%eth0"}`:                            "ip: not an IP address",
+		`{"policy":"admin","ip":"192.0.2.5","path":"/"}`:                    "unknown field",
+		`{"policy":"admin","ip":"192.0.2.5"}{}`:                             "data after the JSON object",
+		`{` + strings.Repeat(" ", 70<<10):                                   "too large",
+		`{"policy":"admin","ip":"192.0.2.5"}` + strings.Repeat(" ", 70<<10): "too large",
 	} {
 		w := adminDo(a, http.MethodPost, "/check", "", body)
 		assert.Equal(t, http.StatusBadRequest, w.Code, body[:min(len(body), 30)])

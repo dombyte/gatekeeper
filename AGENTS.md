@@ -447,7 +447,8 @@ gatekeeper is a **long-running** process.
 - Answer: `allow_status` with `{"allowed":true,"ref":"…"}` or `deny_status` with
   `{"allowed":false,"ref":"…"}` (`application/json`, `no-store`, `nosniff`); never a
   policy, rule or error text. The reference is the first value of `request.id_header`
-  of the decide request when it is a plain token, otherwise generated, on every answer.
+  of the decide request when it is a plain token, otherwise generated, on every answer
+  with a body (`allow_status: 204` has none).
 - Logged and counted like `/verify` (`endpoint="decide"`), the decision log line with
   `client`.
 

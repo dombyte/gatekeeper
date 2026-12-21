@@ -2,7 +2,6 @@ package api
 
 import (
 	"crypto/sha256"
-	"encoding/json"
 	"net/http"
 	"strings"
 
@@ -104,9 +103,7 @@ func (p *Public) unauthorized(w http.ResponseWriter, r *http.Request, st *State)
 // can be evaluated, else ReasonBadRequest.
 func decideRequest(w http.ResponseWriter, r *http.Request) (policy.Request, policy.Reason) {
 	var in DecideRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxDecideBody))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&in); err != nil {
+	if err := decodeBody(w, r, maxDecideBody, &in); err != nil {
 		return policy.Request{}, policy.ReasonBadRequest
 	}
 	ip, err := checkIP(in.IP)

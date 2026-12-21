@@ -133,9 +133,7 @@ type CheckResponse struct {
 // check evaluates a request given as JSON, like /verify/{policy} but without peer check.
 func (a *Admin) check(w http.ResponseWriter, r *http.Request) {
 	var in CheckRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxCheckBody))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&in); err != nil {
+	if err := decodeBody(w, r, maxCheckBody, &in); err != nil {
 		writeJSON(w, http.StatusBadRequest, errorBody{"invalid body: " + err.Error()})
 		return
 	}
