@@ -116,6 +116,11 @@ func TestRun_Check(t *testing.T) {
 	assert.Equal(t, exitError, code)
 	assert.Contains(t, errOut, "expected Name=value")
 
+	code, _, errOut = execute(t, "check", "-c", path, "--policy", "admin", "--ip", "192.0.2.1",
+		"--header", "X-A=b", "--header", "X-A=c")
+	assert.Equal(t, exitError, code, "the second value would replace the first")
+	assert.Contains(t, errOut, "given twice")
+
 	code, _, _ = execute(t, "check", "-c", path, "--policy", "admin")
 	assert.Equal(t, exitError, code, "--ip is required")
 	code, _, errOut = execute(t, "check", "-c", path, "--ip", "192.0.2.1")

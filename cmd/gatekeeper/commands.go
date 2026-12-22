@@ -104,6 +104,9 @@ func (c *cli) checkCommand() *cobra.Command {
 				if !ok {
 					return fmt.Errorf("--header %q: expected Name=value", h)
 				}
+				if _, twice := in.Headers[k]; twice {
+					return fmt.Errorf("--header %s: given twice, only one value per name", k)
+				}
 				in.Headers[k] = v
 			}
 			out, err := app.Check(cmd.Context(), c.options(), in)
