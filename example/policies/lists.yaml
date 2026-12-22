@@ -4,6 +4,8 @@
 # CIDR per line, IPv4 and IPv6; `#` and `;` start a comment; empty lines are ignored.
 # A line that is not an IP or CIDR makes the whole source fail.
 #
+# max_size, refresh and timeout: 0 means the default, not "off" or "nothing".
+#
 # Failure handling (fail closed):
 # - At startup a list must load completely, or gatekeeper does not start. A remote
 #   source that cannot be fetched uses its cached copy (cache_dir); without one,

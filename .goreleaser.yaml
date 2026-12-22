@@ -132,7 +132,7 @@ dockers_v2:
     labels: &oci
       org.opencontainers.image.title: Gatekeeper
       org.opencontainers.image.description: >-
-        Forward-auth decision service: allow or deny by IP lists, GeoIP, host, path and headers
+        Forward-auth decision service: allow or deny by IP lists, GeoIP, headers and time
       org.opencontainers.image.url: https://github.com/dombyte/gatekeeper
       org.opencontainers.image.documentation: https://github.com/dombyte/gatekeeper#readme
       org.opencontainers.image.source: https://github.com/dombyte/gatekeeper
