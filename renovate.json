@@ -129,7 +129,7 @@
         "/^\\.github/workflows/.+\\.ya?ml$/"
       ],
       "matchStrings": [
-        "golangci/golangci-lint-action@\\S+\\s+with:\\s+version:\\s*(?<currentValue>v\\d+\\.\\d+(?:\\.\\d+)?)"
+        "golangci/golangci-lint-action@\\S+(?:\\s+#[^\\n]*)?\\s+with:\\s+version:\\s*(?<currentValue>v\\d+\\.\\d+(?:\\.\\d+)?)"
       ],
       "depNameTemplate": "golangci/golangci-lint",
       "datasourceTemplate": "github-releases",
@@ -142,7 +142,7 @@
         "/^\\.github/workflows/.+\\.ya?ml$/"
       ],
       "matchStrings": [
-        "goreleaser/goreleaser-action@\\S+\\s+with:\\s+distribution:\\s*goreleaser\\s+version:\\s*(?<currentValue>v\\d+\\.\\d+\\.\\d+)"
+        "goreleaser/goreleaser-action@\\S+(?:\\s+#[^\\n]*)?\\s+with:\\s+distribution:\\s*goreleaser\\s+version:\\s*(?<currentValue>v\\d+\\.\\d+\\.\\d+)"
       ],
       "depNameTemplate": "goreleaser/goreleaser",
       "datasourceTemplate": "github-releases",
