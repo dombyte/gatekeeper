@@ -158,10 +158,10 @@ func (st *urlState) useCached() {
 }
 
 // current returns the published table and status.
-func (st *urlState) current() (*bart.Lite, SourceStatus, error) {
+func (st *urlState) current() (*bart.Lite, SourceStatus) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	return st.table, st.status, nil
+	return st.table, st.status
 }
 
 // stop ends the refresher and waits for it.

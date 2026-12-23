@@ -41,7 +41,7 @@ func (c *compiler) placeParts(cond *config.Condition) ([]*node, error) {
 func (c *compiler) locationParts(cond *config.Condition) ([]*node, error) {
 	var out []*node
 	if cond.Region != nil {
-		out = append(out, c.locationNode(func(_ uint16, region, _ string) bool {
+		out = append(out, c.locationNode(func(region, _ string) bool {
 			return slices.Contains(cond.Region, region)
 		}))
 	}
@@ -88,7 +88,7 @@ func (c *compiler) cityNode(names []string) *node {
 	for _, name := range names {
 		want[strings.ToLower(name)] = false
 	}
-	n := c.locationNode(func(_ uint16, _, city string) bool {
+	n := c.locationNode(func(_, city string) bool {
 		if _, ok := want[city]; ok {
 			want[city] = true
 			return true
@@ -105,7 +105,7 @@ func (c *compiler) cityNode(names []string) *node {
 }
 
 // locationNode returns a node matching the locations for which keep is true.
-func (c *compiler) locationNode(keep func(country uint16, region, city string) bool) *node {
+func (c *compiler) locationNode(keep func(region, city string) bool) *node {
 	n := &node{kind: kindLocation}
 	count := c.geo.LocationCount()
 	for id := range count {

@@ -23,7 +23,7 @@ type fakeGeo struct {
 	countries  map[netip.Addr]string
 	continents map[netip.Addr]string
 	locations  map[netip.Addr]uint32
-	infos      []struct{ country, region, city string }
+	infos      []struct{ region, city string }
 	asns       map[netip.Addr]uint32
 	orgs       map[uint32]string
 }
@@ -49,10 +49,9 @@ func (g *fakeGeo) Location(ip netip.Addr) (uint32, bool) {
 	return id, ok
 }
 func (g *fakeGeo) LocationCount() int { return len(g.infos) }
-func (g *fakeGeo) LocationInfo(id uint32) (uint16, string, string) {
+func (g *fakeGeo) LocationInfo(id uint32) (string, string) {
 	i := g.infos[id]
-	c, _ := util.PackCountry(i.country)
-	return c, i.region, i.city
+	return i.region, i.city
 }
 
 func (g *fakeGeo) ASN(ip netip.Addr) (uint32, bool) {
@@ -86,8 +85,8 @@ func testGeo() *fakeGeo {
 		},
 		continents: map[netip.Addr]string{ipAdmin: "EU", ipRU: "EU", ipV6: "EU", ipHost: "NA"},
 		locations:  map[netip.Addr]uint32{ipAdmin: 0, ipOther: 1},
-		infos: []struct{ country, region, city string }{
-			{"DE", "DE-BY", "munich"}, {"AT", "AT-9", "vienna"},
+		infos: []struct{ region, city string }{
+			{"DE-BY", "munich"}, {"AT-9", "vienna"},
 		},
 		asns: map[netip.Addr]uint32{ipBlocked: 64496, ipHost: 64511},
 		orgs: map[uint32]string{64511: "Example Hosting GmbH", 64512: "Example Hosting GmbH"},
@@ -456,9 +455,6 @@ policies: {r: [{allow: {list: a}}]}
 
 func TestHelpers(t *testing.T) {
 	t.Parallel()
-	assert.True(t, constantTimeEqual("abc", "abc"))
-	assert.False(t, constantTimeEqual("abc", "abd"))
-	assert.False(t, constantTimeEqual("abc", "ab"))
 	assert.True(t, sameHeaderName("X_api_KEY", "X-Api-Key"))
 	assert.False(t, sameHeaderName("X-Api-Kez", "X-Api-Key"))
 	assert.False(t, sameHeaderName("X-Api-Ke", "X-Api-Key"))

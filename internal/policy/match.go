@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"crypto/subtle"
 	"net/http"
 	"regexp"
 	"slices"
@@ -238,7 +239,7 @@ func (n *node) matchHeaderValue(v string) bool {
 		matched := false
 		for _, want := range n.strs {
 			// Every value is compared in constant time (secrets such as API keys).
-			matched = constantTimeEqual(v, want) || matched
+			matched = subtle.ConstantTimeCompare([]byte(v), []byte(want)) == 1 || matched
 		}
 		return matched
 	case headerPrefix:
@@ -260,18 +261,6 @@ func matchAnyString(want []string, s string, match func(s, w string) bool) bool 
 		}
 	}
 	return false
-}
-
-// constantTimeEqual compares a and b in time that depends only on their lengths.
-func constantTimeEqual(a, b string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	var diff byte
-	for i := range len(a) {
-		diff |= a[i] ^ b[i]
-	}
-	return diff == 0
 }
 
 // Bitset layout: 64 bits per word.

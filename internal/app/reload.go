@@ -3,8 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"fmt"
-	"strings"
 
 	"github.com/dombyte/gatekeeper/internal/api"
 	"github.com/dombyte/gatekeeper/internal/config"
@@ -241,5 +239,5 @@ func errorText(err error) string {
 	if err == nil {
 		return ""
 	}
-	return strings.TrimSpace(fmt.Sprint(err))
+	return err.Error()
 }

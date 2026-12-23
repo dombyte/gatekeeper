@@ -117,7 +117,7 @@ type GeoLookup interface {
 	Continent(ip netip.Addr) (uint8, bool)
 	Location(ip netip.Addr) (uint32, bool)
 	LocationCount() int
-	LocationInfo(id uint32) (country uint16, region, city string)
+	LocationInfo(id uint32) (region, city string)
 	ASN(ip netip.Addr) (uint32, bool)
 	ASNOrg(asn uint32) string
 	ASNsOfOrg(name string) []uint32
@@ -260,7 +260,7 @@ func (s *Snapshot) Geo(ip netip.Addr) GeoInfo {
 		g.Country = util.UnpackCountry(c)
 	}
 	if id, ok := s.geo.Location(ip); ok {
-		_, g.Region, g.City = s.geo.LocationInfo(id)
+		g.Region, g.City = s.geo.LocationInfo(id)
 	}
 	if n, ok := s.geo.ASN(ip); ok {
 		g.ASN, g.ASNOrg = n, s.geo.ASNOrg(n)

@@ -213,7 +213,8 @@ func (r *Registry) source(ctx context.Context, src SourceSpec,
 			return nil, SourceStatus{Kind: KindURL, Location: Redact(src.URL)}, err
 		}
 	}
-	return st.current()
+	table, status := st.current()
+	return table, status, nil
 }
 
 // merge returns the union of tables, reusing the previous merge when its inputs are the
@@ -274,7 +275,7 @@ func (r *Registry) status(src SourceSpec) SourceStatus {
 		return SourceStatus{Kind: KindFile, Location: src.File}
 	}
 	if st, ok := r.urls[urlKey(src)]; ok {
-		_, status, _ := st.current() //nolint:errcheck // only the status is wanted
+		_, status := st.current()
 		return status
 	}
 	return SourceStatus{Kind: KindURL, Location: Redact(src.URL)}
