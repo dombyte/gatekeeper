@@ -31,10 +31,10 @@ AS organisation), headers and the time of day.
 ## Quick start
 
 ```bash
-mkdir -p config && cp -r example/config.yaml example/policies example/pages config/
+mkdir -p config && cp -r example/. config/
 # edit config/config.yaml (trusted_proxies, geoip, deny page), config/policies/*.yaml
-docker compose up -d                    # docker-compose.yaml in this repository
-docker compose exec gatekeeper gatekeeper validate
+docker compose -f config/docker-compose.yaml up -d
+docker compose -f config/docker-compose.yaml exec gatekeeper gatekeeper validate
 ```
 
 Or build it: `make build && ./gatekeeper serve --config config/config.yaml`.

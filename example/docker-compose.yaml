@@ -1,10 +1,10 @@
-# Example deployment next to a reverse proxy. Copy example/config.yaml and
-# example/policies/ and example/pages/ into ./config and adjust them.
+# Example deployment next to a reverse proxy. Copy this folder to ./config and adjust the
+# files; the paths below are relative to this file.
 services:
   gatekeeper:
     image: ghcr.io/dombyte/gatekeeper:latest
     volumes:
-      - ./config:/etc/gatekeeper:ro          # config.yaml, policies/, pages/, lists
+      - ./:/etc/gatekeeper:ro          # config.yaml, policies/, pages/, lists
       - ./geoip:/data/geoip:ro                # MaxMind DB files (optional)
       - gatekeeper-cache:/var/lib/gatekeeper  # last good copy of remote lists
     environment:

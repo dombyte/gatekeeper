@@ -172,7 +172,8 @@ internal/util/           RequireAll/DependencyError, Clock, packed country codes
                          IP/CIDR parser; clocktest (fake clock)
 internal/<pkg>/mocks/    mockery output (never hand-edited)
 example/                 config.yaml (full reference, kept valid by a test), policies/
-                         (lists and policies), lists/ (sample list files)
+                         (lists and policies), lists/ (sample list files), docker-compose.yaml
+                         (example deployment)
 scripts/pre-commit.sh    local checks (make check)
 scripts/bench.sh         full benchmark (micro, HTTP, proxies) and report (make bench-full)
 test/e2e/                end-to-end tests of the built binary (build tag e2e, make e2e)
@@ -189,7 +190,7 @@ Layout rules:
 - `pkg/` only for code meant for other modules, and only with user confirmation.
 - Root files: `AGENTS.md`, `README.md`, `.golangci.yml`, `.goreleaser.yaml`,
   `.mockery.yaml`, `Makefile`, `renovate.json`, `Dockerfile`, `Dockerfile.goreleaser`,
-  `.dockerignore`, `docker-compose.yaml` (example deployment), `scripts/`, `example/`,
+  `.dockerignore`, `scripts/`, `example/`,
   `test/`, `docs/`.
 
 ---
@@ -1096,7 +1097,7 @@ project:
   the goreleaser action in the release.
 - Updates that need manual work (Go module majors = new module path, golangci-lint and
   goreleaser majors = config migration) are disabled with a `description` saying why; so
-  is the project's own image at `:latest` in `docker-compose.yaml`.
+  is the project's own image at `:latest` in `example/docker-compose.yaml`.
 - Text that only describes a pinning pattern must not match a regex manager.
 - **Auto-merge:** Renovate proposes a version only once it is 3 days old
   (`minimumReleaseAge`; security updates at once) and merges minor, patch and digest
