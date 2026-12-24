@@ -52,7 +52,7 @@ linters:
         - pattern: ^panic$
           msg: "no panic at runtime; return an error"
 
-    # Line length linter - hard limit of 100 chars (AGENTS.md "Code Style")
+    # Line length linter - hard limit of 100 chars (AGENTS.md "Style")
     lll:
       line-length: 100
       tab-width: 4
@@ -156,7 +156,7 @@ formatters:
     gofumpt:
       extra-rules: false
     goimports:
-      # Import groups: stdlib, third-party, project (AGENTS.md code style)
+      # Import groups: stdlib, third-party, project (AGENTS.md "Style")
       local-prefixes:
         - github.com/dombyte/gatekeeper
   exclusions:

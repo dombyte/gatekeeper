@@ -19,8 +19,8 @@ const (
 )
 
 // table maps IP addresses to values; 0 means no data. GeoIP networks never overlap, so
-// it is a sorted list of ranges per address family instead of a prefix trie (AGENTS.md
-// section 8).
+// it is a sorted list of ranges per address family instead of a prefix trie (AGENTS.md,
+// "Design decisions").
 type table struct {
 	v4 ranges[addr4]
 	v6 ranges[addr6]
