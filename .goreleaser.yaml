@@ -57,7 +57,7 @@ changelog:
       - "^Merge (branch|pull request|remote-tracking branch)"
       - '^Revert "'
       - "^WIP"
-  # Commit subjects follow Conventional Commits (see AGENTS.md "Commits"). A commit lands
+  # Commit subjects follow Conventional Commits (see AGENTS.md "Git, CI and releases"). A commit lands
   # in the first group (list order) whose regexp matches; "order" sets the display order.
   groups:
     - title: Breaking changes

@@ -194,7 +194,7 @@ go run ./test/bench report -dir .                          # charts + README.md
 - Loopback TCP is cheaper than a real network; the CPU per request includes the
   kernel's work on the server side.
 - The GeoIP files are small; with a real GeoLite2-City file a lookup takes about
-  24 ns instead of a few (measured, see AGENTS.md section 8) and the resident memory
+  24 ns instead of a few (measured, see AGENTS.md, Design decisions) and the resident memory
   grows by about 40 MB.
 - CPU frequency scaling and other processes change results by a few percent; compare
   runs on the same machine.
