@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"runtime"
 	"strings"
 	"time"
 )
@@ -47,15 +46,18 @@ func runProxy(args []string) error {
 	dur := fs.Duration("duration", 10*time.Second, "measured time per run")
 	warmup := fs.Duration("warmup", 2*time.Second, "warmup per run")
 	out := fs.String("out", "proxy.json", "output file")
-	label := fs.String("label", "", "free text describing the run")
+	var meta Meta
+	fs.StringVar(&meta.Label, "label", "", "free text describing the run")
+	fs.StringVar(&meta.Gatekeeper, "gatekeeper", "", "version of the gatekeeper under test")
+	fs.StringVar(&meta.ServerCPUs, "server-cpus", "", "CPUs the servers are pinned to")
+	fs.StringVar(&meta.LoadCPUs, "load-cpus", "", "CPUs the load generator is pinned to")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	res := ProxyResults{Rate: *rate, Conns: *conns, Meta: Meta{
-		Date: time.Now().UTC().Format(time.RFC3339), Label: *label, CPU: cpuModel(),
-		CPUs: runtime.NumCPU(), Kernel: kernel(), Duration: dur.Seconds(),
-		Warmup: warmup.Seconds(),
-	}}
+	meta.Date = time.Now().UTC().Format(time.RFC3339)
+	meta.CPU, meta.CPUs, meta.Kernel = cpuModel(), hostCPUs(), kernel()
+	meta.Duration, meta.Warmup = dur.Seconds(), warmup.Seconds()
+	res := ProxyResults{Rate: *rate, Conns: *conns, Meta: meta}
 	run := func(proxy, kind, addr string, req []byte, expect int) error {
 		if err := check(addr, req, expect); err != nil {
 			return fmt.Errorf("%s %s: %w", proxy, kind, err)

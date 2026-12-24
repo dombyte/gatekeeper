@@ -16,7 +16,7 @@ import (
 )
 
 // runReport writes the charts and README.md of a results directory: results.json
-// (suite), and when present proxy.json (proxy) and gobench.txt (go test -bench output).
+// (suite), and when present gc.json (suite) and gobench.txt (go test -bench output).
 func runReport(args []string) error {
 	fl := flag.NewFlagSet("report", flag.ExitOnError)
 	dir := fl.String("dir", "docs/benchmarks", "results directory")
@@ -25,14 +25,6 @@ func runReport(args []string) error {
 	}
 	var res Results
 	if err := readJSON(filepath.Join(*dir, "results.json"), &res); err != nil {
-		return err
-	}
-	var proxy *ProxyResults
-	var p ProxyResults
-	switch err := readJSON(filepath.Join(*dir, "proxy.json"), &p); {
-	case err == nil:
-		proxy = &p
-	case !errors.Is(err, fs.ErrNotExist):
 		return err
 	}
 	var gc *Results
@@ -62,16 +54,37 @@ func runReport(args []string) error {
 	if gc != nil && len(gc.Rates) > 0 {
 		charts["gc.svg"] = gcChart(&res, gc)
 	}
-	if proxy != nil {
-		charts["proxy-throughput.svg"], charts["proxy-latency.svg"] = proxyCharts(proxy)
+	return writeReport(*dir, charts, markdown(&res, gc, gobench))
+}
+
+// runProxyReport writes the charts and README.md of a proxy run: proxy.json (proxy) and
+// checks.txt (the output of test/proxy/run.sh).
+func runProxyReport(args []string) error {
+	fl := flag.NewFlagSet("proxy-report", flag.ExitOnError)
+	dir := fl.String("dir", "docs/e2e-proxy", "results directory")
+	if err := fl.Parse(args); err != nil {
+		return err
 	}
+	var res ProxyResults
+	if err := readJSON(filepath.Join(*dir, "proxy.json"), &res); err != nil {
+		return err
+	}
+	checks, err := os.ReadFile(filepath.Join(*dir, "checks.txt")) // #nosec G304
+	if err != nil {
+		return err
+	}
+	throughput, latency := proxyCharts(&res)
+	charts := map[string]string{"proxy-throughput.svg": throughput, "proxy-latency.svg": latency}
+	return writeReport(*dir, charts, proxyMarkdown(&res, string(checks)))
+}
+
+func writeReport(dir string, charts map[string]string, md string) error {
 	for name, svg := range charts {
-		if err := os.WriteFile(filepath.Join(*dir, name), []byte(svg), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(svg), 0o644); err != nil {
 			return err
 		}
 	}
-	md := markdown(&res, gc, proxy, gobench)
-	return os.WriteFile(filepath.Join(*dir, "README.md"), []byte(md), 0o644) // #nosec G306
+	return os.WriteFile(filepath.Join(dir, "README.md"), []byte(md), 0o644) // #nosec G306
 }
 
 func readJSON(path string, v any) error {

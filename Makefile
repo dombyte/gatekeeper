@@ -29,24 +29,22 @@ run: build
 check:
 	./scripts/pre-commit.sh
 
-# Hot path benchmarks (not part of check).
+# Benchmark of gatekeeper itself, no Docker: micro-benchmarks, HTTP throughput and response
+# times; writes docs/benchmarks (results, charts, README.md).
 .PHONY: bench
 bench:
-	go test -run '^$$' -bench . -benchmem ./internal/policy/ ./internal/api/
+	scripts/bench.sh
 
 # End-to-end tests of the binary: real processes, real HTTP, race detector (not part of
-# check; CI runs them in the e2e job).
+# check; CI runs them in the e2e job). Writes docs/e2e/README.md; the report fails the
+# target when a test fails.
 .PHONY: e2e
 e2e:
-	go test -tags e2e -count=1 ./test/e2e/
+	go test -json -tags e2e -count=1 ./test/e2e/ | \
+		go run ./test/bench e2e-report -out docs/e2e/README.md -version $(VERSION)
 
-# End-to-end through nginx, Traefik and Caddy (Docker Compose).
+# Checks and benchmark through nginx, Traefik and Caddy (Docker Compose, not in CI); writes
+# docs/e2e-proxy.
 .PHONY: e2e-proxy
 e2e-proxy:
 	test/proxy/run.sh
-
-# Full benchmark: micro-benchmarks, HTTP throughput and response times, proxies; writes
-# docs/benchmarks (results, charts, README.md).
-.PHONY: bench-full
-bench-full:
-	scripts/bench.sh
