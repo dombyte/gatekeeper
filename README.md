@@ -5,12 +5,12 @@ Caddy) asks it for every request whether the request may pass; gatekeeper answer
 or deny from the client IP, IP lists, GeoIP (continent, country, region, city, ASN and
 AS organisation), headers and the time of day.
 
-- **The proxy names the route:** every protected location or router calls
+- **The proxy names the policy:** every protected location or router calls
   `/verify/<policy>`. Which host and path use which policy is the proxy's configuration;
   nothing the client sends selects the rules.
 - **First-match rules, deny by default:** the policy's rules are checked top to bottom and
   the first match decides. Nothing matched, an unknown policy, anything unclear: deny.
-- **Fast:** a decision takes 30–60 ns without allocation (100 policies, a 1 M-entry list);
+- **Fast:** a decision takes 30–140 ns without allocation (100 policies, a 1 M-entry list);
   the service answers about 250 000 requests/s on 2 CPU cores, with a median response
   time of about 0.1 ms at 62 000 requests/s ([benchmarks](docs/benchmarks/README.md)).
 - **Hot reload:** the configuration, its source files, list files and GeoIP databases are
@@ -29,6 +29,9 @@ AS organisation), headers and the time of day.
 - **Prometheus metrics**, structured JSON logs with optional IP truncation, log rotation.
 
 ## Quick start
+
+Releases provide the image `ghcr.io/dombyte/gatekeeper` (`linux/amd64`, `arm64`, `arm/v7`)
+and archives for Linux and macOS.
 
 ```bash
 mkdir -p config && cp -r example/. config/
@@ -101,9 +104,9 @@ Weekday and hours are checked independently: weekdays `[fri]` with hours
 `[22:00-06:00]` matches Friday 23:00, not Saturday 02:00. Daylight saving time follows
 the zone. `/check` and `gatekeeper check --time` decide at a given time.
 
-There are no
-matchers on the host, path or method of the original request: the proxy decides those
-by which policy it calls (and restricts methods itself, e.g. nginx `limit_except`).
+There are no matchers on the host, path or method of the original request: the proxy
+decides those by which policy it calls (and restricts methods itself, e.g. nginx
+`limit_except`).
 
 The complete reference with every option is [`example/config.yaml`](example/config.yaml)
 and [`example/policies/`](example/policies/).
@@ -364,8 +367,7 @@ Only `X-Forwarded-For` matters to gatekeeper, and it is read from the right: let
 proxy trust the CDN (Traefik `forwardedHeaders.trustedIPs` with
 `trustForwardHeader: true`, Caddy `trusted_proxies`, nginx `set_real_ip_from <CDN
 ranges>; real_ip_header X-Forwarded-For; real_ip_recursive on;` with `$remote_addr`).
-Forwarded host, URI or method headers a client sends select nothing, as the policy is in
-the URL.
+Forwarded host, URI or method headers a client sends select nothing.
 
 Add the proxy (not the CDN) to `trusted_proxies`. If the proxy passes only the CDN's
 address (Traefik with `trustForwardHeader: false`), every request is denied with
@@ -454,12 +456,33 @@ requests to an IP address, `localhost` or a name without dots such as `gatekeepe
 
 ## Metrics
 
-Requests by endpoint, decision, reason (`rule`, `default_deny`, `unknown_policy`,
-`untrusted_peer`, `bad_request`, `internal_error`) and IP version; per
-policy, per rule and per client country; handler latency; uptime and build info; lists
-with IPv4/IPv6 prefixes and the status of every source; GeoIP networks and database build
-dates (alert on stale files); reload results and pending restarts. The full list is in
-[AGENTS.md](AGENTS.md#metrics).
+`GET /metrics` on the admin listener, with the Go and process collectors.
+
+| Metric | Labels | Meaning |
+|---|---|---|
+| `gatekeeper_build_info` | `version`, `commit`, `go_version` | always 1 |
+| `gatekeeper_start_time_seconds` | | process start (Unix time) |
+| `gatekeeper_uptime_seconds` | | seconds since start |
+| `gatekeeper_requests_total` | `endpoint`, `decision`, `reason`, `ip_version` | decisions; `endpoint` `verify` or `decide`, `ip_version` 4, 6 or `none` |
+| `gatekeeper_requests_by_country_total` | `country`, `decision` | only with a country source; `unknown` without data |
+| `gatekeeper_policy_requests_total` | `policy`, `decision` | decisions per policy |
+| `gatekeeper_rule_matches_total` | `policy`, `rule`, `action` | which rule decided |
+| `gatekeeper_request_duration_seconds` | `endpoint` | histogram, handler time |
+| `gatekeeper_policies`, `gatekeeper_rules` | | current config (rules after `use`) |
+| `gatekeeper_lists` | | number of lists |
+| `gatekeeper_list_entries` | `list`, `family` | prefixes per list, `ipv4`/`ipv6` |
+| `gatekeeper_list_source_up` | `list`, `source` | 1 if the last load/fetch succeeded |
+| `gatekeeper_list_source_last_success_timestamp_seconds` | `list`, `source` | last success |
+| `gatekeeper_list_source_errors_total` | `list`, `source` | failed loads/fetches |
+| `gatekeeper_geoip_networks` | `database` | networks per database |
+| `gatekeeper_geoip_build_timestamp_seconds` | `database` | database build date (alert on stale files) |
+| `gatekeeper_reloads_total` | `trigger`, `result` | `config`, `list`, `geoip`, `manual` |
+| `gatekeeper_last_reload_successful` | | 1/0; 0 while the configuration is rejected |
+| `gatekeeper_last_reload_success_timestamp_seconds` | | last applied configuration |
+| `gatekeeper_restart_required` | | 1 when restart-only settings changed |
+
+The `reason` label and log field is `rule`, `default_deny`, `unknown_policy`,
+`untrusted_peer`, `bad_request` or `internal_error`.
 
 ## Command line
 
@@ -479,53 +502,47 @@ gatekeeper version
   (gatekeeper warns at startup otherwise). Without a token, the admin endpoints refuse
   host names with dots (DNS rebinding from a browser): scrape by IP or container name,
   or set a token. Cross-origin browser POSTs are always refused.
-- Clients of `/decide` are configured by the SHA-256 of their token, never the token.
-  Create tokens with `gatekeeper token` (128 random bits): a hash of a short, chosen
-  token could be guessed back. Anyone with a client token can ask for decisions of
-  any address for its policies, so give each program its own token and only the policies
-  it needs; serve the public listener over TLS (via the proxy) when the program is not
-  on the same host or network.
-- Remote lists must use `https://`; certificates are always verified.
-- Gatekeeper never sees the path: path normalisation and ambiguous forms (encoded
-  slashes, dot segments, case on case-insensitive backends) are the proxy's job, together
-  with a catch-all that denies (see [Reverse proxy setup](#reverse-proxy-setup)).
-  `test/proxy/run.sh` checks the setups in this repository for path tricks.
+- Create client tokens with `gatekeeper token` (128 random bits): a hash of a short, chosen
+  token could be guessed back. Anyone with a client token can ask for decisions of any
+  address for its policies, so give each program its own token and only the policies it
+  needs; serve the public listener over TLS (via the proxy) when the program is not on the
+  same host or network.
+- Remote lists must use `https://`; certificates are always verified. A redirect to another
+  host gets none of the source's `headers`.
+- Put credentials of list feeds into `headers`: user info, query and key-like path segments
+  are hidden in logs and metrics, but that last one is a guess. A cached list copy is only
+  used with the `headers` it was fetched with, so change a key while its server is up.
 - Configuration fails closed: a key written with no value (`list:` with its entries
   commented out, a bare `country:`) is an error, not a silently dropped matcher; a `${VAR}`
-  that holds `null` stays the string, it does not blank `admin.token`. A list file that
-  had entries and now reads empty keeps its last good entries (replace a list file by
-  writing a new file and renaming it over the old one).
-- A `header` matcher may not name the host or a hop-by-hop/`Upgrade` header: the proxy
-  does not forward those on the auth request, so such a rule would be dead.
-- GeoIP locates a client reaching an IPv6 service over 6to4 or NAT64 by its embedded IPv4
-  address. An address the database has no data for still matches no `country`/`asn`
-  (nor `continent`, `asn_org`), so a
-  `deny: {country: […]}` allow-list does not cover unknown addresses; prefer
-  `deny: {not: {country: […]}}` to deny what you cannot place.
+  that holds `null` stays the string, it does not blank `admin.token`.
+- A rejected configuration edit keeps the running one, and
+  `gatekeeper_last_reload_successful` stays 0 until a configuration is applied. A list
+  file, template or source folder that arrives after the configuration naming it is picked
+  up, and a new URL list that could not be fetched is tried again.
+- A list file that had entries and now reads empty keeps its last good entries (replace a
+  list file by writing a new file and renaming it over the old one). A cached copy of a
+  remote list without entries is not used.
+- IP lists, `cidr` and `trusted_proxies` refuse ranges with host bits set (`10.1.2.3/8`): a
+  typo or a truncated line must not widen a list.
+- A `header` matcher may not name the host or a hop-by-hop/`Upgrade` header: the proxy does
+  not forward those on the auth request, so such a rule would be dead.
 - In a `deny`, header matchers treat `X-Api-Key` and `X_Api_Key` as one header (CGI, PHP
   and WSGI backends do). An `allow` matches the written name only, so a client cannot add
   the other spelling next to a header your proxy set (`not` and `absent` are handled the
-  same way: the other spelling never widens access). A deny on the presence of a client header is still only as strong as
-  the client's cooperation: prefer allowing on a secret.
-- IP lists, `cidr` and `trusted_proxies` refuse ranges with host bits set
-  (`10.1.2.3/8`): a typo or a truncated line must not widen a list. A cached copy of a
-  remote list without entries is not used.
-- A redirect of a remote list to another host gets none of the source's `headers`.
-- A rejected configuration edit keeps the running one, and
-  `gatekeeper_last_reload_successful` stays 0 until a configuration is applied. A list
-  file, template or source folder that arrives after the configuration naming it is
-  picked up, and a new URL list that could not be fetched is tried again.
-- A cached list copy is only used with the `headers` it was fetched with: change a key
-  while its server is up.
-- Put credentials of list feeds into `headers`: user info, query and key-like path
-  segments are hidden in logs and metrics, but that last one is a guess.
-- Deny responses contain no policy or rule names, the deny page included; use `/check`
-  or the logs (the `ref` of the page) to debug.
+  same way: the other spelling never widens access). A deny on the presence of a client
+  header is still only as strong as the client's cooperation: prefer allowing on a secret.
+- A network without a `country` in the database counts as its registered country (anycast
+  and some provider ranges), so `allow: {country: [DE]}` admits those too.
+- GeoIP locates a client reaching an IPv6 service over 6to4 or NAT64 by its embedded IPv4
+  address. An address the database has no data for still matches no `country`, `continent`,
+  `asn` or `asn_org`, so a `deny: {country: […]}` does not cover unknown addresses; prefer
+  `deny: {not: {country: […]}}` to deny what you cannot place.
 - `log.ip: truncate` stores only the /24 (IPv4) or /48 (IPv6) network of a client.
 
 ## Development
 
 The rules for code, tests, tooling and the Git workflow are in [AGENTS.md](AGENTS.md).
+Read its "Design decisions" for why gatekeeper works the way it does.
 `make check` runs the local checks. `make e2e` tests the binary from the outside, also in CI
 (results in [docs/e2e](docs/e2e/README.md)); `make e2e-proxy` checks and benchmarks it
 behind nginx, Traefik and Caddy and needs Docker; `make bench` benchmarks it directly.
