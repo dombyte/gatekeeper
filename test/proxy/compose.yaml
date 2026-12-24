@@ -7,7 +7,7 @@
 name: gatekeeper-proxy-test
 
 x-server: &server
-  cpuset: "${SERVER_CPUS:-0-3}"
+  cpuset: "${SERVER_CPUS:-0-1}"
   restart: "no"
 
 # Traefik's forwardAuth keeps only 2 idle connections to the auth service (Go's
@@ -68,11 +68,11 @@ services:
     depends_on: { gatekeeper: { condition: service_healthy }, backend: { condition: service_started } }
 
   # The load generator (go build ./test/bench, static) on the same network, pinned to
-  # other CPUs than the servers. Only started by run.sh --bench.
+  # other CPUs than the servers. Only started by run.sh after its checks.
   bench:
     image: nginx:1.31.11-alpine
     profiles: [bench]
-    cpuset: "${LOAD_CPUS:-4-7}"
+    cpuset: "${LOAD_CPUS:-2-3}"
     user: "${BENCH_UID:-1000}:${BENCH_GID:-1000}"
     entrypoint: ["/bench"]
     volumes:

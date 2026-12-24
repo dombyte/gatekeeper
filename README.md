@@ -11,8 +11,8 @@ AS organisation), headers and the time of day.
 - **First-match rules, deny by default:** the policy's rules are checked top to bottom and
   the first match decides. Nothing matched, an unknown policy, anything unclear: deny.
 - **Fast:** a decision takes 30–60 ns without allocation (100 policies, a 1 M-entry list);
-  the service answers about 365 000 requests/s on 4 CPU cores, with a median response
-  time of 14 µs at 90 000 requests/s ([benchmarks](docs/benchmarks/README.md)).
+  the service answers about 250 000 requests/s on 2 CPU cores, with a median response
+  time of about 0.1 ms at 62 000 requests/s ([benchmarks](docs/benchmarks/README.md)).
 - **Hot reload:** the configuration, its source files, list files and GeoIP databases are
   watched; a change applies completely or not at all.
 - **IP lists** from files and HTTPS URLs (refreshed, cached on disk), stored in
@@ -31,10 +31,10 @@ AS organisation), headers and the time of day.
 ## Quick start
 
 ```bash
-mkdir -p config && cp -r example/config.yaml example/policies example/pages config/
+mkdir -p config && cp -r example/. config/
 # edit config/config.yaml (trusted_proxies, geoip, deny page), config/policies/*.yaml
-docker compose up -d                    # docker-compose.yaml in this repository
-docker compose exec gatekeeper gatekeeper validate
+docker compose -f config/docker-compose.yaml up -d
+docker compose -f config/docker-compose.yaml exec gatekeeper gatekeeper validate
 ```
 
 Or build it: `make build && ./gatekeeper serve --config config/config.yaml`.
@@ -376,7 +376,7 @@ idle connections to gatekeeper and opens a new one for most auth requests; nginx
 same after a deny. Allow the proxy to reuse `TIME_WAIT` ports, or it can run out of local
 ports: `sysctls: { net.ipv4.tcp_tw_reuse: 1 }` on its container (as in
 [`test/proxy/compose.yaml`](test/proxy/compose.yaml), measured in
-[docs/benchmarks](docs/benchmarks/README.md)).
+[docs/e2e-proxy](docs/e2e-proxy/README.md)).
 
 ## Programs without forward auth
 
@@ -416,15 +416,18 @@ file is applied by the hot reload.
 
 ## Performance
 
-Every number, chart and the raw data are in [docs/benchmarks](docs/benchmarks/README.md):
-micro-benchmarks, throughput and response times over HTTP (open and closed loop), CPU
-and memory per request, decision log cost, reloads under load, the `GOGC` setting, and
-nginx, Traefik and Caddy with and without gatekeeper. `scripts/bench.sh` reproduces all
-of it on your machine (Go and Linux; Docker for the proxy part).
+Two reports with charts and raw data:
+
+- [docs/benchmarks](docs/benchmarks/README.md), gatekeeper itself (`make bench`; Go and
+  Linux): micro-benchmarks, throughput and response times over HTTP (open and closed loop),
+  CPU and memory per request, decision log cost, reloads under load and the `GOGC` setting.
+- [docs/e2e-proxy](docs/e2e-proxy/README.md), behind nginx, Traefik and Caddy, with and
+  without gatekeeper (`make e2e-proxy`; needs Docker).
 
 For the lowest tail latency at high request rates, run gatekeeper with a larger `GOGC`
-(e.g. `GOGC=400`): at 275 000 requests/s it cut the p99 from 8.5 ms to 2.4 ms in
-exchange for about 75 MiB more heap.
+(e.g. `GOGC=400`): at 124 000 requests/s on 2 cores it cut the p99 from 3.3 ms to 1.1 ms,
+for a heap of about 320 MiB instead of 100 MiB. Close to the throughput limit it did not
+lower the p99.
 
 ## Endpoints
 
@@ -523,8 +526,9 @@ gatekeeper version
 ## Development
 
 The rules for code, tests, tooling and the Git workflow are in [AGENTS.md](AGENTS.md).
-`make check` runs every check CI runs; `make e2e` and `make e2e-proxy` test the binary
-from the outside, directly and behind nginx, Traefik and Caddy.
+`make check` runs the local checks. `make e2e` tests the binary from the outside, also in CI
+(results in [docs/e2e](docs/e2e/README.md)); `make e2e-proxy` checks and benchmarks it
+behind nginx, Traefik and Caddy and needs Docker; `make bench` benchmarks it directly.
 
 ## License
 

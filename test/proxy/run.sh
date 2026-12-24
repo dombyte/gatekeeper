@@ -1,36 +1,43 @@
 #!/bin/bash
-# End-to-end test of gatekeeper behind nginx, Traefik and Caddy (compose.yaml), and with
-# --bench the reverse proxy benchmark (docs/benchmarks section "Through nginx, Traefik
-# and Caddy").
+# End-to-end test and benchmark of gatekeeper behind nginx, Traefik and Caddy
+# (compose.yaml): the checks first, then, when all pass, the benchmark and its report.
 #
-#   test/proxy/run.sh [--bench OUT.json] [--duration 10s] [--warmup 2s] [--keep]
+#   test/proxy/run.sh [--quick] [--out DIR] [--keep]
 #
-# Exit code 0 when every check passed. --keep leaves the containers running.
+# Results go to docs/e2e-proxy unless --out is given. SERVER_CPUS / LOAD_CPUS (cpuset
+# lists) pin the servers and the load generator to separate CPUs; the default is a
+# quarter of the machine each, which leaves half to the host. --keep leaves the
+# containers running. Exit code 0 when every check passed and the report was written.
 
 set -euo pipefail
 
-BENCH_FILE="" DUR=10s WARM=2s KEEP=0
+OUT="" DUR=10s WARM=2s KEEP=0
 while [ $# -gt 0 ]; do
     case "$1" in
-        --bench) BENCH_FILE="$(realpath -m "$2")"; shift ;;
-        --duration) DUR="$2"; shift ;;
-        --warmup) WARM="$2"; shift ;;
+        --quick) DUR=3s WARM=1s ;;
+        --out) OUT="$(realpath -m "$2")"; shift ;;
         --keep) KEEP=1 ;;
-        *) echo "usage: $0 [--bench OUT.json] [--duration D] [--warmup D] [--keep]" >&2; exit 2 ;;
+        *) echo "usage: $0 [--quick] [--out DIR] [--keep]" >&2; exit 2 ;;
     esac
     shift
 done
 cd "$(dirname "$0")"
+OUT=${OUT:-$(realpath -m ../../docs/e2e-proxy)}
 
 CPUS=$(nproc --all)
-HALF=$((CPUS / 2))
-export SERVER_CPUS=${SERVER_CPUS:-0-$((HALF - 1))}
-export LOAD_CPUS=${LOAD_CPUS:-$HALF-$((CPUS - 1))}
+[ "$CPUS" -ge 2 ] || { echo "at least 2 CPUs are required" >&2; exit 1; }
+QUARTER=$((CPUS / 4 > 0 ? CPUS / 4 : 1))
+export SERVER_CPUS=${SERVER_CPUS:-0-$((QUARTER - 1))}
+export LOAD_CPUS=${LOAD_CPUS:-$QUARTER-$((2 * QUARTER - 1))}
 export NGINX_PORT=${NGINX_PORT:-18081} TRAEFIK_PORT=${TRAEFIK_PORT:-18082}
 export CADDY_PORT=${CADDY_PORT:-18083}
-export BENCH_UID BENCH_GID
+export BENCH_UID BENCH_GID BENCH_OUT="$OUT"
 BENCH_UID=$(id -u)
 BENCH_GID=$(id -g)
+# Before the checks rewrite docs/e2e-proxy/checks.txt, which would mark the tree dirty.
+VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo dev)
+# Created here: Docker would create a missing mount source as root.
+mkdir -p "$OUT" bin
 
 down() {
     if [ "$KEEP" = 0 ]; then
@@ -61,6 +68,7 @@ expect() {
     fi
 }
 
+checks() {
 echo "== end-to-end checks through each proxy"
 for p in "nginx $NGINX_PORT" "traefik $TRAEFIK_PORT" "caddy $CADDY_PORT"; do
     set -- $p
@@ -109,19 +117,24 @@ for p in "nginx $NGINX_PORT" "traefik $TRAEFIK_PORT" "caddy $CADDY_PORT"; do
     page "$1" "$2" /app/x 203.0.113.7 '^ok$'    # allowed: the backend's answer
 done
 
-if [ "$FAILED" != 0 ]; then
+return "$FAILED"
+}
+
+if ! checks | tee "$OUT/checks.txt"; then
     echo "end-to-end checks FAILED"
     docker compose logs gatekeeper | tail -20
     exit 1
 fi
 echo "end-to-end checks passed"
 
-if [ -n "$BENCH_FILE" ]; then
-    echo "== proxy benchmark (load generator on CPUs $LOAD_CPUS)"
-    mkdir -p bin "$(dirname "$BENCH_FILE")"
-    (cd ../.. && CGO_ENABLED=0 go build -o test/proxy/bin/bench ./test/bench)
-    export BENCH_OUT
-    BENCH_OUT=$(cd "$(dirname "$BENCH_FILE")" && pwd)
-    docker compose run --rm bench proxy -out "/out/$(basename "$BENCH_FILE")" \
-        -duration "$DUR" -warmup "$WARM" -label "Docker $(docker version -f '{{.Server.Version}}')"
-fi
+echo "== proxy benchmark (load generator on CPUs $LOAD_CPUS)"
+# The Go release from go.mod, as CI and make check use.
+GOTOOLCHAIN="go$(awk '$1 == "go" { print $2; exit }' ../../go.mod)"
+export GOTOOLCHAIN
+(cd ../.. && CGO_ENABLED=0 go build -o test/proxy/bin/bench ./test/bench)
+docker compose run --rm bench proxy -out /out/proxy.json -duration "$DUR" -warmup "$WARM" \
+    -label "Docker $(docker version -f '{{.Server.Version}}')" \
+    -gatekeeper "$VERSION" \
+    -server-cpus "$SERVER_CPUS" -load-cpus "$LOAD_CPUS"
+bin/bench proxy-report -dir "$OUT"
+echo "done: $OUT/README.md"

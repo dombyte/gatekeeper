@@ -2,94 +2,114 @@ goos: linux
 goarch: amd64
 pkg: github.com/dombyte/gatekeeper/internal/api
 cpu: AMD Ryzen 7 9700X 8-Core Processor             
-BenchmarkVerify/allow-4         	 6285574	       191.4 ns/op	       0 B/op	       0 allocs/op
-BenchmarkVerify/allow-4         	 6238264	       192.2 ns/op	       0 B/op	       0 allocs/op
-BenchmarkVerify/allow-4         	 6220750	       192.9 ns/op	       0 B/op	       0 allocs/op
-BenchmarkVerify/allow-4         	 6099613	       196.7 ns/op	       0 B/op	       0 allocs/op
-BenchmarkVerify/allow-4         	 6258136	       191.7 ns/op	       0 B/op	       0 allocs/op
-BenchmarkVerify/deny-4          	 5560627	       211.0 ns/op	      16 B/op	       1 allocs/op
-BenchmarkVerify/deny-4          	 5833624	       206.5 ns/op	      16 B/op	       1 allocs/op
-BenchmarkVerify/deny-4          	 5577846	       211.6 ns/op	      16 B/op	       1 allocs/op
-BenchmarkVerify/deny-4          	 5789558	       207.8 ns/op	      16 B/op	       1 allocs/op
-BenchmarkVerify/deny-4          	 5719316	       208.9 ns/op	      16 B/op	       1 allocs/op
+BenchmarkVerify/allow-2         	10354814	       115.8 ns/op	       0 B/op	       0 allocs/op
+BenchmarkVerify/allow-2         	10338237	       116.0 ns/op	       0 B/op	       0 allocs/op
+BenchmarkVerify/allow-2         	10281746	       116.1 ns/op	       0 B/op	       0 allocs/op
+BenchmarkVerify/allow-2         	10342455	       116.1 ns/op	       0 B/op	       0 allocs/op
+BenchmarkVerify/allow-2         	10319890	       116.1 ns/op	       0 B/op	       0 allocs/op
+BenchmarkVerify/deny-2          	10681640	       112.0 ns/op	       0 B/op	       0 allocs/op
+BenchmarkVerify/deny-2          	10717004	       112.1 ns/op	       0 B/op	       0 allocs/op
+BenchmarkVerify/deny-2          	10640372	       112.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkVerify/deny-2          	10708878	       112.2 ns/op	       0 B/op	       0 allocs/op
+BenchmarkVerify/deny-2          	10660748	       112.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkVerify/deny_page-2     	 6755044	       177.2 ns/op	       0 B/op	       0 allocs/op
+BenchmarkVerify/deny_page-2     	 6728266	       178.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkVerify/deny_page-2     	 6715852	       178.9 ns/op	       0 B/op	       0 allocs/op
+BenchmarkVerify/deny_page-2     	 6681763	       179.1 ns/op	       0 B/op	       0 allocs/op
+BenchmarkVerify/deny_page-2     	 6701977	       178.4 ns/op	       0 B/op	       0 allocs/op
 PASS
-ok  	github.com/dombyte/gatekeeper/internal/api	11.964s
+ok  	github.com/dombyte/gatekeeper/internal/api	17.988s
 ?   	github.com/dombyte/gatekeeper/internal/api/mocks	[no test files]
 PASS
-ok  	github.com/dombyte/gatekeeper/internal/app	0.002s
+ok  	github.com/dombyte/gatekeeper/internal/app	0.003s
 PASS
 ok  	github.com/dombyte/gatekeeper/internal/config	0.001s
 goos: linux
 goarch: amd64
 pkg: github.com/dombyte/gatekeeper/internal/geoip
 cpu: AMD Ryzen 7 9700X 8-Core Processor             
-BenchmarkCountry-4   	188602683	         6.362 ns/op	       0 B/op	       0 allocs/op
-BenchmarkCountry-4   	188517704	         6.369 ns/op	       0 B/op	       0 allocs/op
-BenchmarkCountry-4   	188632323	         6.362 ns/op	       0 B/op	       0 allocs/op
-BenchmarkCountry-4   	188568854	         6.361 ns/op	       0 B/op	       0 allocs/op
-BenchmarkCountry-4   	188688232	         6.341 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCountry-2       	313705305	         3.829 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCountry-2       	312988753	         3.829 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCountry-2       	314555390	         3.815 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCountry-2       	315125352	         3.812 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCountry-2       	314565567	         3.815 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTableLookup-2   	28089082	        39.69 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTableLookup-2   	27519018	        39.64 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTableLookup-2   	29107741	        39.37 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTableLookup-2   	29008370	        39.34 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTableLookup-2   	29128164	        39.50 ns/op	       0 B/op	       0 allocs/op
 PASS
-ok  	github.com/dombyte/gatekeeper/internal/geoip	6.000s
+ok  	github.com/dombyte/gatekeeper/internal/geoip	12.081s
 ?   	github.com/dombyte/gatekeeper/internal/geoip/geoiptest	[no test files]
 goos: linux
 goarch: amd64
 pkg: github.com/dombyte/gatekeeper/internal/iplist
 cpu: AMD Ryzen 7 9700X 8-Core Processor             
-BenchmarkParse-4   	     201	   5916317 ns/op	 5375786 B/op	  104331 allocs/op
-BenchmarkParse-4   	     200	   5935841 ns/op	 5375756 B/op	  104331 allocs/op
-BenchmarkParse-4   	     202	   5894894 ns/op	 5375751 B/op	  104331 allocs/op
-BenchmarkParse-4   	     201	   5936168 ns/op	 5375753 B/op	  104331 allocs/op
-BenchmarkParse-4   	     204	   5880510 ns/op	 5375749 B/op	  104331 allocs/op
+BenchmarkParse-2   	     200	   5974835 ns/op	 5397833 B/op	  104332 allocs/op
+BenchmarkParse-2   	     196	   6103992 ns/op	 5397835 B/op	  104332 allocs/op
+BenchmarkParse-2   	     200	   5995674 ns/op	 5397861 B/op	  104332 allocs/op
+BenchmarkParse-2   	     200	   6001513 ns/op	 5397833 B/op	  104332 allocs/op
+BenchmarkParse-2   	     198	   6030607 ns/op	 5397833 B/op	  104332 allocs/op
 PASS
-ok  	github.com/dombyte/gatekeeper/internal/iplist	5.974s
+ok  	github.com/dombyte/gatekeeper/internal/iplist	5.998s
 PASS
 ok  	github.com/dombyte/gatekeeper/internal/logging	0.002s
 goos: linux
 goarch: amd64
 pkg: github.com/dombyte/gatekeeper/internal/metrics
 cpu: AMD Ryzen 7 9700X 8-Core Processor             
-BenchmarkDecision-4   	30418281	        39.38 ns/op	       0 B/op	       0 allocs/op
-BenchmarkDecision-4   	30360891	        39.41 ns/op	       0 B/op	       0 allocs/op
-BenchmarkDecision-4   	30341110	        39.40 ns/op	       0 B/op	       0 allocs/op
-BenchmarkDecision-4   	30431636	        39.39 ns/op	       0 B/op	       0 allocs/op
-BenchmarkDecision-4   	30419494	        40.00 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecision-2   	30522541	        39.27 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecision-2   	30532881	        39.28 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecision-2   	30530702	        39.30 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecision-2   	30521017	        39.28 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecision-2   	30487890	        39.28 ns/op	       0 B/op	       0 allocs/op
 PASS
-ok  	github.com/dombyte/gatekeeper/internal/metrics	6.011s
+ok  	github.com/dombyte/gatekeeper/internal/metrics	6.000s
 goos: linux
 goarch: amd64
 pkg: github.com/dombyte/gatekeeper/internal/policy
 cpu: AMD Ryzen 7 9700X 8-Core Processor             
-BenchmarkEvaluate/first_rule-4 	26547711	        45.05 ns/op	       0 B/op	       0 allocs/op
-BenchmarkEvaluate/first_rule-4 	26464908	        45.09 ns/op	       0 B/op	       0 allocs/op
-BenchmarkEvaluate/first_rule-4 	26621390	        45.02 ns/op	       0 B/op	       0 allocs/op
-BenchmarkEvaluate/first_rule-4 	26671666	        44.95 ns/op	       0 B/op	       0 allocs/op
-BenchmarkEvaluate/first_rule-4 	26662062	        45.02 ns/op	       0 B/op	       0 allocs/op
-BenchmarkEvaluate/wildcard,_through_policy-4         	18558397	        64.29 ns/op	       0 B/op	       0 allocs/op
-BenchmarkEvaluate/wildcard,_through_policy-4         	18678392	        64.22 ns/op	       0 B/op	       0 allocs/op
-BenchmarkEvaluate/wildcard,_through_policy-4         	18622514	        64.23 ns/op	       0 B/op	       0 allocs/op
-BenchmarkEvaluate/wildcard,_through_policy-4         	18472542	        64.96 ns/op	       0 B/op	       0 allocs/op
-BenchmarkEvaluate/wildcard,_through_policy-4         	18409196	        64.17 ns/op	       0 B/op	       0 allocs/op
-BenchmarkEvaluate/default_deny-4                     	21118614	        56.79 ns/op	       0 B/op	       0 allocs/op
-BenchmarkEvaluate/default_deny-4                     	21117050	        56.77 ns/op	       0 B/op	       0 allocs/op
-BenchmarkEvaluate/default_deny-4                     	21159511	        56.73 ns/op	       0 B/op	       0 allocs/op
-BenchmarkEvaluate/default_deny-4                     	21122577	        56.72 ns/op	       0 B/op	       0 allocs/op
-BenchmarkEvaluate/default_deny-4                     	21113715	        56.71 ns/op	       0 B/op	       0 allocs/op
-BenchmarkEvaluate/no_route-4                         	29841138	        40.23 ns/op	       0 B/op	       0 allocs/op
-BenchmarkEvaluate/no_route-4                         	29619742	        40.39 ns/op	       0 B/op	       0 allocs/op
-BenchmarkEvaluate/no_route-4                         	29164512	        40.10 ns/op	       0 B/op	       0 allocs/op
-BenchmarkEvaluate/no_route-4                         	29920872	        40.07 ns/op	       0 B/op	       0 allocs/op
-BenchmarkEvaluate/no_route-4                         	29731322	        40.07 ns/op	       0 B/op	       0 allocs/op
-BenchmarkEvaluate_Parallel-4                         	63096211	        17.66 ns/op	       1 B/op	       0 allocs/op
-BenchmarkEvaluate_Parallel-4                         	56884071	        22.67 ns/op	       1 B/op	       0 allocs/op
-BenchmarkEvaluate_Parallel-4                         	66338938	        17.11 ns/op	       1 B/op	       0 allocs/op
-BenchmarkEvaluate_Parallel-4                         	58594083	        17.50 ns/op	       1 B/op	       0 allocs/op
-BenchmarkEvaluate_Parallel-4                         	58925926	        22.26 ns/op	       1 B/op	       0 allocs/op
+BenchmarkEvaluate/default_deny-2         	25071540	        47.98 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluate/default_deny-2         	25117118	        47.91 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluate/default_deny-2         	25120184	        47.84 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluate/default_deny-2         	25112936	        47.82 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluate/default_deny-2         	25062847	        47.84 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluate/unknown_policy-2       	39065214	        30.66 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluate/unknown_policy-2       	39126826	        30.66 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluate/unknown_policy-2       	39170088	        30.65 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluate/unknown_policy-2       	39148106	        30.65 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluate/unknown_policy-2       	39157077	        30.65 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluate/20_headers-2           	25121912	        47.88 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluate/20_headers-2           	25075104	        47.80 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluate/20_headers-2           	25074138	        47.84 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluate/20_headers-2           	25103190	        47.77 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluate/20_headers-2           	24974774	        47.86 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluate/new_matchers-2         	 8570608	       140.1 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluate/new_matchers-2         	 8717866	       137.9 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluate/new_matchers-2         	 8678637	       138.4 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluate/new_matchers-2         	 8657457	       138.7 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluate/new_matchers-2         	 8488292	       141.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluate/first_rule-2           	32392622	        37.10 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluate/first_rule-2           	32313037	        37.21 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluate/first_rule-2           	32370998	        37.10 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluate/first_rule-2           	32320264	        37.19 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluate/first_rule-2           	32310936	        37.09 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluate/through_policy-2       	22038446	        54.65 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluate/through_policy-2       	21799287	        55.06 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluate/through_policy-2       	21711369	        55.07 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluate/through_policy-2       	21932187	        54.85 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluate/through_policy-2       	21922296	        54.65 ns/op	       0 B/op	       0 allocs/op
+BenchmarkEvaluate_Parallel-2             	37304133	        30.24 ns/op	       2 B/op	       0 allocs/op
+BenchmarkEvaluate_Parallel-2             	37251381	        30.41 ns/op	       2 B/op	       0 allocs/op
+BenchmarkEvaluate_Parallel-2             	36848218	        30.15 ns/op	       2 B/op	       0 allocs/op
+BenchmarkEvaluate_Parallel-2             	37648596	        29.92 ns/op	       2 B/op	       0 allocs/op
+BenchmarkEvaluate_Parallel-2             	37433454	        30.10 ns/op	       2 B/op	       0 allocs/op
 PASS
-ok  	github.com/dombyte/gatekeeper/internal/policy	41.464s
+ok  	github.com/dombyte/gatekeeper/internal/policy	51.981s
 PASS
-ok  	github.com/dombyte/gatekeeper/internal/util	0.001s
+ok  	github.com/dombyte/gatekeeper/internal/util	0.003s
 PASS
 ok  	github.com/dombyte/gatekeeper/internal/util/clocktest	0.001s
 ?   	github.com/dombyte/gatekeeper/internal/util/mocks	[no test files]
 PASS
-ok  	github.com/dombyte/gatekeeper/internal/watch	0.001s
+ok  	github.com/dombyte/gatekeeper/internal/watch	0.002s

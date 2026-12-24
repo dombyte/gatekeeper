@@ -1,35 +1,34 @@
 #!/bin/bash
 # Full benchmark: Go micro-benchmarks, the HTTP suite against a running gatekeeper
-# (throughput, response times, decision paths, decision log, reloads, GC setting), the
-# reverse proxy comparison in Docker, and the report with charts.
+# (throughput, response times, decision paths, decision log, reloads, GC setting) and the
+# report with charts. No Docker; the reverse proxy benchmark is test/proxy/run.sh.
 #
-#   scripts/bench.sh [--quick] [--no-proxy] [--out DIR]
+#   scripts/bench.sh [--quick] [--out DIR]
 #
 # SERVER_CPUS / LOAD_CPUS (taskset lists) pin the server and the load generator to
-# separate CPUs; the default splits the machine in two halves. Results, charts and the
-# report go to docs/benchmarks unless --out is given.
+# separate CPUs; the default is a quarter of the machine each, which leaves half to the
+# host. Results, charts and the report go to docs/benchmarks unless --out is given.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 OUT=docs/benchmarks
 QUICK=0
-PROXY=1
 while [ $# -gt 0 ]; do
     case "$1" in
         --quick) QUICK=1 ;;
-        --no-proxy) PROXY=0 ;;
         --out) OUT="$2"; shift ;;
-        *) echo "usage: $0 [--quick] [--no-proxy] [--out DIR]" >&2; exit 2 ;;
+        *) echo "usage: $0 [--quick] [--out DIR]" >&2; exit 2 ;;
     esac
     shift
 done
 
 command -v taskset >/dev/null || { echo "taskset (util-linux) is required" >&2; exit 1; }
 CPUS=$(nproc --all)
-HALF=$((CPUS / 2))
-SERVER_CPUS=${SERVER_CPUS:-0-$((HALF - 1))}
-LOAD_CPUS=${LOAD_CPUS:-$HALF-$((CPUS - 1))}
+[ "$CPUS" -ge 2 ] || { echo "at least 2 CPUs are required" >&2; exit 1; }
+QUARTER=$((CPUS / 4 > 0 ? CPUS / 4 : 1))
+SERVER_CPUS=${SERVER_CPUS:-0-$((QUARTER - 1))}
+LOAD_CPUS=${LOAD_CPUS:-$QUARTER-$((2 * QUARTER - 1))}
 
 # The Go release from go.mod, as CI and make check use.
 GOTOOLCHAIN="go$(awk '$1 == "go" { print $2; exit }' go.mod)"
@@ -99,11 +98,6 @@ echo "== HTTP suite, fixed rates with GOGC=400"
 start_server GOGC=400
 suite -steps rates -baseline "$OUT/results.json" -server-env GOGC=400 -out "$OUT/gc.json"
 stop_server
-
-if [ "$PROXY" = 1 ]; then
-    echo "== reverse proxies (Docker)"
-    test/proxy/run.sh --bench "$OUT/proxy.json" --duration "$DUR" --warmup "$WARM"
-fi
 
 echo "== report"
 "$WORK/bench" report -dir "$OUT"

@@ -1,0 +1,59 @@
+== end-to-end checks through each proxy
+  ok    nginx    GET    app.test/open/x                 198.51.100.7                200
+  ok    nginx    GET    app.test/app/x                  203.0.113.7                 200
+  ok    nginx    GET    app.test/app/x                  198.51.100.7                403
+  ok    nginx    GET    app.test/app/x                  203.0.113.7, 198.51.100.7   403
+  ok    nginx    POST   app.test/app/x                  203.0.113.7                 200
+  ok    nginx    GET    app.test/app/admin/x            203.0.113.7                 200
+  ok    nginx    GET    app.test/app/admin/x            203.0.113.8                 403
+  ok    nginx    GET    app.test/app/x?admin=1          203.0.113.7                 200
+  ok    nginx    GET    app.test/app/x/..%2fadmin/x     203.0.113.8                 403
+  ok    nginx    GET    app.test/app/%2e%2e/app/admin/x 203.0.113.8                 403
+  ok    nginx    GET    app.test/app//admin/x           203.0.113.8                 403
+  ok    nginx    GET    app.test/other                  203.0.113.7                 403
+  ok    nginx    GET    other.test/app/x                203.0.113.7                 403
+  ok    nginx    GET    app.test/app/admin/x            203.0.113.8                 403
+  ok    nginx    GET    other.test/app/x                203.0.113.7                 403
+  ok    traefik  GET    app.test/open/x                 198.51.100.7                200
+  ok    traefik  GET    app.test/app/x                  203.0.113.7                 200
+  ok    traefik  GET    app.test/app/x                  198.51.100.7                403
+  ok    traefik  GET    app.test/app/x                  203.0.113.7, 198.51.100.7   403
+  ok    traefik  POST   app.test/app/x                  203.0.113.7                 200
+  ok    traefik  GET    app.test/app/admin/x            203.0.113.7                 200
+  ok    traefik  GET    app.test/app/admin/x            203.0.113.8                 403
+  ok    traefik  GET    app.test/app/x?admin=1          203.0.113.7                 200
+  ok    traefik  GET    app.test/app/x/..%2fadmin/x     203.0.113.8                 400
+  ok    traefik  GET    app.test/app/%2e%2e/app/admin/x 203.0.113.8                 403
+  ok    traefik  GET    app.test/app//admin/x           203.0.113.8                 403
+  ok    traefik  GET    app.test/other                  203.0.113.7                 403
+  ok    traefik  GET    other.test/app/x                203.0.113.7                 403
+  ok    traefik  GET    app.test/app/admin/x            203.0.113.8                 403
+  ok    traefik  GET    other.test/app/x                203.0.113.7                 403
+  ok    caddy    GET    app.test/open/x                 198.51.100.7                200
+  ok    caddy    GET    app.test/app/x                  203.0.113.7                 200
+  ok    caddy    GET    app.test/app/x                  198.51.100.7                403
+  ok    caddy    GET    app.test/app/x                  203.0.113.7, 198.51.100.7   403
+  ok    caddy    POST   app.test/app/x                  203.0.113.7                 200
+  ok    caddy    GET    app.test/app/admin/x            203.0.113.7                 200
+  ok    caddy    GET    app.test/app/admin/x            203.0.113.8                 403
+  ok    caddy    GET    app.test/app/x?admin=1          203.0.113.7                 200
+  ok    caddy    GET    app.test/app/x/..%2fadmin/x     203.0.113.8                 403
+  ok    caddy    GET    app.test/app/%2e%2e/app/admin/x 203.0.113.8                 403
+  ok    caddy    GET    app.test/app//admin/x           203.0.113.8                 403
+  ok    caddy    GET    app.test/other                  203.0.113.7                 403
+  ok    caddy    GET    other.test/app/x                203.0.113.7                 403
+  ok    caddy    GET    app.test/app/admin/x            203.0.113.8                 403
+  ok    caddy    GET    other.test/app/x                203.0.113.7                 403
+== deny page through each proxy
+  ok    nginx    page   app.test/app/x                  <h1>Access denied</h1><p>ip=198.51.100.7 ref=d0a86d63c73c8bcf033a24ecbdfbd614</p>
+  ok    nginx    page   app.test/app/admin/x            <h1>Admins only</h1><p>ip=203.0.113.8 ref=13ac4a2bc78629fe2b495fcc4b1d9f8a</p>
+  ok    nginx    page   app.test/other                  <h1>Access denied</h1><p>ip=203.0.113.7 ref=9b873aa4741304a5acd7e65551e98166</p>
+  ok    nginx    page   app.test/app/x                  ok
+  ok    traefik  page   app.test/app/x                  <h1>Access denied</h1><p>ip=198.51.100.7 ref=a896b6bb09be33c3</p>
+  ok    traefik  page   app.test/app/admin/x            <h1>Admins only</h1><p>ip=203.0.113.8 ref=5554b757f0852825</p>
+  ok    traefik  page   app.test/other                  <h1>Access denied</h1><p>ip=203.0.113.7 ref=878a523f43215397</p>
+  ok    traefik  page   app.test/app/x                  ok
+  ok    caddy    page   app.test/app/x                  <h1>Access denied</h1><p>ip=198.51.100.7 ref=c5c4fe9f-d2b6-40d3-b1fc-3e1d5ef4fa2b</p>
+  ok    caddy    page   app.test/app/admin/x            <h1>Admins only</h1><p>ip=203.0.113.8 ref=c69f3300-4c57-43eb-bc32-021887e5a845</p>
+  ok    caddy    page   app.test/other                  <h1>Access denied</h1><p>ip=203.0.113.7 ref=2d278a05-3d1c-48ea-b1fc-b46520667b13</p>
+  ok    caddy    page   app.test/app/x                  ok
