@@ -11,3 +11,6 @@ log.json
 
 # Reference material
 reff/
+
+# Local development environment
+.dev/
