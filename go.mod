@@ -11,7 +11,7 @@ tool (
 require (
 	github.com/DeRuina/timberjack v1.4.11
 	github.com/fsnotify/fsnotify v1.10.1
-	github.com/gaissmai/bart v0.31.2
+	github.com/gaissmai/bart v0.31.4
 	github.com/maxmind/mmdbwriter v1.2.0
 	github.com/oschwald/maxminddb-golang/v2 v2.10.1
 	github.com/prometheus/client_golang v1.25.0
